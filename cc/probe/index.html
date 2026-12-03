@@ -55,7 +55,7 @@ async function attempt(name, fn) {
     if (typeof DecompressionStream !== "function") throw new Error("missing");
     return "yes";
   });
-  document.title = "cc-probe: " + Object.entries(results).map(([k, v]) => `${k.split(" ")[0]}${k.includes("sync") ? "-sync" : k.includes("start") ? "-start" : ""}=${v}`).join(" ");
+  document.title = "cc-probe: " + Object.entries(results).map(([k, v]) => `${k.split(" ")[0]}${k.includes("sync") ? "-sync" : k.includes("start") ? "-start" : ""}=${v}`).join(" ") + " | " + ((navigator.userAgent.match(/(Chrome|Valve Steam[^ ]*|Steam[^ ]*)\/[0-9.]+/g) || []).join(" "));
 })();
 </script>
 </body>
