@@ -297,7 +297,9 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     // 8 L: ultimate cooldown start / end per controller, only the rows where either changed
     'SELECT "tick", "e", "s", "en" FROM (SELECT "tick", "entity_index" AS "e", "m_PlayerDataGlobal__m_flUltimateCooldownStart" AS "s", "m_PlayerDataGlobal__m_flUltimateCooldownEnd" AS "en", LAG("m_PlayerDataGlobal__m_flUltimateCooldownStart") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "ps", LAG("m_PlayerDataGlobal__m_flUltimateCooldownEnd") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "pe" FROM CCitadelPlayerController WHERE "m_PlayerDataGlobal__m_flUltimateCooldownStart" IS NOT NULL AND "m_PlayerDataGlobal__m_flUltimateCooldownEnd" IS NOT NULL) WHERE "ps" IS NULL OR "s" <> "ps" OR "en" <> "pe"',
     // 9 game rules: pause flag, total paused ticks and the game start time (curtime), only the rows where one changed
-    'SELECT "tick", "pa", "pt", "gst" FROM (SELECT "tick", "m_pGameRules__m_bGamePaused" AS "pa", "m_pGameRules__m_nTotalPausedTicks" AS "pt", "m_pGameRules__m_flGameStartTime" AS "gst", LAG("m_pGameRules__m_bGamePaused") OVER (ORDER BY "tick") AS "ppa", LAG("m_pGameRules__m_nTotalPausedTicks") OVER (ORDER BY "tick") AS "ppt", LAG("m_pGameRules__m_flGameStartTime") OVER (ORDER BY "tick") AS "pgst" FROM CCitadelGameRulesProxy WHERE "m_pGameRules__m_bGamePaused" IS NOT NULL AND "m_pGameRules__m_nTotalPausedTicks" IS NOT NULL) WHERE "ppa" IS NULL OR "pa" <> "ppa" OR "pt" <> "ppt" OR "gst" <> "pgst"'
+    'SELECT "tick", "pa", "pt", "gst" FROM (SELECT "tick", "m_pGameRules__m_bGamePaused" AS "pa", "m_pGameRules__m_nTotalPausedTicks" AS "pt", "m_pGameRules__m_flGameStartTime" AS "gst", LAG("m_pGameRules__m_bGamePaused") OVER (ORDER BY "tick") AS "ppa", LAG("m_pGameRules__m_nTotalPausedTicks") OVER (ORDER BY "tick") AS "ppt", LAG("m_pGameRules__m_flGameStartTime") OVER (ORDER BY "tick") AS "pgst" FROM CCitadelGameRulesProxy WHERE "m_pGameRules__m_bGamePaused" IS NOT NULL AND "m_pGameRules__m_nTotalPausedTicks" IS NOT NULL) WHERE "ppa" IS NULL OR "pa" <> "ppa" OR "pt" <> "ppt" OR "gst" <> "pgst"',
+    // 10 Z (op ev version 2 only): the pawns' world height, the mean per half-second tick bucket (tick / 32), in units
+    'SELECT "entity_index" AS "e", CAST(FLOOR("tick" / 32) AS BIGINT) AS "b", ROUND(AVG("CBodyComponent__m_cellZ" * 512 + "CBodyComponent__m_vecZ" - 32768)) AS "z" FROM CCitadelPlayerPawn WHERE "CBodyComponent__m_cellZ" IS NOT NULL GROUP BY 1, 2'
   ];
 
   var evs = {}; // match id -> { state: working|done|failed, stage, w, postedAt, text, err, failedAt }
@@ -329,7 +331,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   function evStart(mid) {
     var ev = evs[mid];
     if (ev && (ev.state !== "failed" || Date.now() - ev.failedAt < EV_RETRY_MS)) return ev;
-    ev = evs[mid] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", err: "", failedAt: 0 };
+    ev = evs[mid] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", text2: "", err: "", failedAt: 0 };
     // loadMatch keeps a failed load for the page's lifetime: drop it so the retry asks deadlock-api again
     if (matches[mid] && matches[mid].state !== "done" && matches[mid].state !== "loading") delete matches[mid];
     loadMatch(mid, function (entry) {
@@ -402,7 +404,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (ev.state !== "working") return;
       if (i >= urls.length) {
         ev.stage = "build";
-        try { ev.text = evBuild(info, results); } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
+        try { ev.text = evBuild(info, results); ev.text2 = evBuild(info, results, 2); } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
         ev.state = "done";
         return;
       }
@@ -456,7 +458,38 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
   function evTeam(team, other) { return team === 2 ? 0 : team === 3 ? 1 : other; }
 
-  function evBuild(info, res) {
+  // The Z section of EV2 (CONTRACT.md section 1c): per player slot "slot.s0.samples", two base-36 characters per match
+  // second, clamp(round(z / 16) + 400, 0, 1295); a second without a sample repeats the one before.
+  function evZ(res, pawnSlot, clock) {
+    var sums = {}, counts = {};
+    for (var i = 0; i < res.length; i++) {
+      var row = res[i];
+      var slot = typeof row.e === "number" && pawnSlot[row.e & 0x3FFF];
+      if (!slot || typeof row.b !== "number" || typeof row.z !== "number") continue;
+      var sec = Math.floor(clock(row.b * 32 + 16) / 10);
+      if (sec < 0) continue;
+      var bySec = sums[slot] || (sums[slot] = {}), cnt = counts[slot] || (counts[slot] = {});
+      bySec[sec] = (bySec[sec] || 0) + row.z;
+      cnt[sec] = (cnt[sec] || 0) + 1;
+    }
+    var records = [];
+    Object.keys(sums).map(Number).sort(function (a, b) { return a - b; }).forEach(function (slot) {
+      var secs = Object.keys(sums[slot]).map(Number);
+      var s0 = Math.min.apply(null, secs), last = Math.max.apply(null, secs), text = "", value = "00";
+      for (var sec = s0; sec <= last; sec++) {
+        if (sums[slot][sec] !== undefined) {
+          var v = Math.max(0, Math.min(1295, Math.round(sums[slot][sec] / counts[slot][sec] / 16) + 400));
+          value = (v < 36 ? "0" : "") + v.toString(36);
+        }
+        text += value;
+      }
+      records.push(slot + "." + s0 + "." + text);
+    });
+    return records.join(",");
+  }
+
+  // v2: EV2 (EV1's nine sections after the tag, then Z; needs the eleventh result); otherwise EV1, unchanged
+  function evBuild(info, res, v2) {
     var K = evByTick(res[0]), B = evByTick(res[1]), J = evByTick(res[2]), O = evByTick(res[3]);
     var U = evByTick(res[4]), R = evByTick(res[5]), C = evByTick(res[6]), ctrl = res[7];
     var L = evByTick(res[8]), rules = evByTick(res[9]);
@@ -571,20 +604,23 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       var from = curtime(L[l].tick, L[l].s), to = curtime(L[l].tick, L[l].en);
       if (to > from) ult.push([who2, from, to].join("."));
     }
-    return ["EV1", offset * 10 + "." + diffs.length + "." + Math.round(totalPaused / TICK_RATE), kills.join(","), bags.join(","),
-      rejuv.join(","), bosses.join(","), urnText.join(","), dict.join(","), casts.join(","), ult.join(",")].join("|");
+    var parts = ["EV1", offset * 10 + "." + diffs.length + "." + Math.round(totalPaused / TICK_RATE), kills.join(","), bags.join(","),
+      rejuv.join(","), bosses.join(","), urnText.join(","), dict.join(","), casts.join(","), ult.join(",")];
+    if (v2 === 2) { parts[0] = "EV2"; parts.push(evZ(res[10], pawnSlot, clock)); }
+    return parts.join("|");
   }
 
-  function evReply(id, mid, part) {
+  function evReply(id, mid, part, version) {
     var ev = evStart(mid);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
       reply({ i: id, o: "ev", ok: true, x: 0, s: ev.stage, w: ev.w, q: ev.postedAt ? Math.floor((Date.now() - ev.postedAt) / 1000) : -1 });
       return;
     }
-    var total = Math.ceil(ev.text.length / EV_CHUNK);
+    var text = version === 2 ? ev.text2 : ev.text;
+    var total = Math.ceil(text.length / EV_CHUNK);
     if (part >= total) { reply({ i: id, o: "ev", ok: false, e: "no such chunk" }); return; }
-    reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: ev.text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
+    reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
   }
 
   function reply(message) {
@@ -669,7 +705,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var emid = String(request.m);
         var epart = request.k;
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
-        evReply(id, emid, epart);
+        evReply(id, emid, epart, request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "w") {
