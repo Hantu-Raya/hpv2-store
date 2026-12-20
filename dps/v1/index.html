@@ -8,9 +8,11 @@
 //   hantu.detailed_postgame.v1/prefs   {"v":1,"rows":[seven stat keys, "" for an empty row],"clicked":true}, at most
 //   512 chars (the page checks v and rows)
 // Ops (request {i,o,...} in the URL fragment): hello, r (read), w (write, c = the record as text), it (one player's
-// item purchases: m = match id, h = hero id). "it" reads deadlock-api's public match metadata (the only request
-// this page sends anywhere; nothing is stored) and replies v = [[item class name, bought s, sold s (0: kept)], ...]
-// in purchase order, x = 0 when deadlock-api does not have the match or the hero is not in it.
+// item purchases: m = match id, h = hero id), mp (the match replay's data, chunk k of n: m = match id, k = chunk).
+// "it" and "mp" read deadlock-api's public match metadata (the only request this page sends anywhere; nothing is
+// stored). "it" replies v = [[item class name, bought s, sold s (0: kept)], ...] in purchase order, x = 0 when
+// deadlock-api does not have the match or the hero is not in it. "mp" replies d = chunk k of the replay text (see
+// replayText), n = the chunk count, x = 0 when deadlock-api does not have the match or has no positions for it.
 (function () {
   "use strict";
   var VERSION = 1;
@@ -22,6 +24,9 @@
   var API = "https://api.deadlock-api.com/v1/matches/";
   var API_TIMEOUT_MS = 15000;
   var MAX_TITLE = 3800; // the game cuts HTMLTitle at 4096 characters
+  var REPLAY_CHUNK = 3500; // replay text per "mp" reply: the reply's other fields stay under MAX_TITLE
+  var MAP_HALF = 10752; // the minimap square is world x, y in [-10752, 10752] (deadlock-api's left/top_relative)
+  var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
   // ITEM-NAMES:START (detailed_postgame/scripts/gen-item-names.js)
   var ITEM_NAMES = ["upgrade_ability_power_shard","upgrade_ability_refresher","upgrade_absorbing_armor",
@@ -107,10 +112,11 @@
     var entry = matches[id];
     if (entry && entry.state !== "loading") { done(entry); return; }
     if (entry) { entry.waiters.push(done); return; }
-    entry = matches[id] = { state: "loading", players: null, error: "", waiters: [done] };
-    var finish = function (state, players, error) {
+    entry = matches[id] = { state: "loading", players: null, info: null, replay: null, error: "", waiters: [done] };
+    var finish = function (state, info, error) {
       entry.state = state;
-      entry.players = players;
+      entry.info = info;
+      entry.players = info ? info.players : null;
       entry.error = error;
       var waiters = entry.waiters;
       entry.waiters = [];
@@ -130,8 +136,9 @@
       if (xhr.status !== 200) { finish("error", null, "http " + xhr.status); return; }
       var data = null;
       try { data = JSON.parse(xhr.responseText); } catch (error) { finish("error", null, "bad json"); return; }
-      var players = data && data.match_info && data.match_info.players;
-      finish(Array.isArray(players) ? "done" : "missing", Array.isArray(players) ? players : null, "");
+      var info = data && data.match_info;
+      var ok = info && Array.isArray(info.players);
+      finish(ok ? "done" : "missing", ok ? info : null, "");
     };
     xhr.onerror = function () { finish("error", null, "network"); };
     xhr.ontimeout = function () { finish("error", null, "timeout"); };
@@ -145,6 +152,61 @@
       if (name) out.push([name, items[j].game_time_s | 0, items[j].sold_time_s | 0]);
     }
     return out;
+  }
+
+  // The replay text (version 1), ASCII with no quotes or backslashes, so a chunk needs no escaping in the title:
+  //   RP1|duration s|sample interval s|players|deaths|objectives|positions
+  //   players     slot.hero.team.account.samples, comma separated, in the order of the positions
+  //   deaths      victim slot.game time s.killer slot (-1: none).x.y (world units, rounded), comma separated
+  //   objectives  team objective id.team.destroyed time s (0: never destroyed), comma separated
+  //   positions   per player in order, 5 characters per sample (one a second from 0 s): x and y in 2 characters each
+  //               (12 bits over the minimap square, 0 = west / north edge), then health 0..63 (0: dead)
+  // Characters are the URL-safe base64 alphabet (B64). Returns "" when the match has no positions.
+  function replayText(info) {
+    var mp = info.match_paths;
+    if (!mp || !Array.isArray(mp.paths) || !mp.paths.length) return "";
+    var xr = mp.x_resolution || 16383, yr = mp.y_resolution || 16383;
+    var bySlot = {};
+    for (var p = 0; p < info.players.length; p++) bySlot[info.players[p].player_slot] = info.players[p];
+    var players = [], deaths = [], pos = [];
+    var q12 = function (world) {
+      var v = Math.round((world + MAP_HALF) / (2 * MAP_HALF) * 4095);
+      return v < 0 ? 0 : v > 4095 ? 4095 : v;
+    };
+    for (var i = 0; i < mp.paths.length; i++) {
+      var path = mp.paths[i];
+      var player = bySlot[path.player_slot];
+      if (!player || !Array.isArray(path.x_pos) || !Array.isArray(path.y_pos)) continue;
+      var n = Math.min(path.x_pos.length, path.y_pos.length);
+      players.push([path.player_slot, player.hero_id | 0, player.team | 0, player.account_id || 0, n].join("."));
+      var health = Array.isArray(path.health) ? path.health : [];
+      var out = new Array(n);
+      for (var s = 0; s < n; s++) {
+        var hp = s < health.length ? Math.round((health[s] | 0) * 63 / 100) : 63;
+        if (hp < 0) hp = 0;
+        if (hp > 63) hp = 63;
+        if (s < health.length && health[s] > 0 && hp === 0) hp = 1;
+        // north is up on the map: the 12-bit y counts down from the north edge
+        var x = q12(path.x_min + path.x_pos[s] / xr * (path.x_max - path.x_min));
+        var y = 4095 - q12(path.y_min + path.y_pos[s] / yr * (path.y_max - path.y_min));
+        out[s] = B64[x >> 6] + B64[x & 63] + B64[y >> 6] + B64[y & 63] + B64[hp];
+      }
+      pos.push(out.join(""));
+      var dd = Array.isArray(player.death_details) ? player.death_details : [];
+      for (var d = 0; d < dd.length; d++) {
+        var at = dd[d].death_pos || {};
+        var killer = typeof dd[d].killer_player_slot === "number" ? dd[d].killer_player_slot : -1;
+        deaths.push([path.player_slot, dd[d].game_time_s | 0, killer, Math.round(at.x || 0), Math.round(at.y || 0)].join("."));
+      }
+    }
+    if (!players.length) return "";
+    var objectives = [];
+    var obj = Array.isArray(info.objectives) ? info.objectives : [];
+    for (var o = 0; o < obj.length; o++) {
+      if (typeof obj[o].team_objective_id !== "number") continue;
+      objectives.push([obj[o].team_objective_id, obj[o].team | 0, obj[o].destroyed_time_s | 0].join("."));
+    }
+    return ["RP1", info.duration_s | 0, mp.interval_s || 1, players.join(","), deaths.join(","), objectives.join(","), pos.join("")].join("|");
   }
 
   function reply(message) {
@@ -174,7 +236,7 @@
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp" });
         return;
       }
       if (request.o === "r") {
@@ -196,6 +258,23 @@
           // Too long for a title: the items kept to the end only (what the board shows).
           if (JSON.stringify(message).length + PREFIX.length > MAX_TITLE) message.v = v.filter(function (row) { return !row[2]; });
           reply(message);
+        });
+        return;
+      }
+      if (request.o === "mp") {
+        var mid = String(request.m);
+        var part = request.k;
+        if (!/^\d{1,12}$/.test(mid) || typeof part !== "number" || part < 0 || part > 9999 || part % 1) throw new Error("invalid_request");
+        loadMatch(mid, function (entry) {
+          if (entry.state === "error") { reply({ i: id, o: "mp", ok: false, e: entry.error }); return; }
+          if (entry.state !== "done") { reply({ i: id, o: "mp", ok: true, x: 0 }); return; }
+          if (entry.replay === null) {
+            try { entry.replay = replayText(entry.info); } catch (error) { entry.replay = ""; }
+          }
+          if (!entry.replay) { reply({ i: id, o: "mp", ok: true, x: 0 }); return; }
+          var total = Math.ceil(entry.replay.length / REPLAY_CHUNK);
+          if (part >= total) { reply({ i: id, o: "mp", ok: false, e: "no such chunk" }); return; }
+          reply({ i: id, o: "mp", ok: true, x: 1, n: total, k: part, d: entry.replay.slice(part * REPLAY_CHUNK, (part + 1) * REPLAY_CHUNK) });
         });
         return;
       }
