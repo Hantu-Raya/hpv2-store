@@ -331,6 +331,29 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     'SELECT "tick", "e", "tm", "ln", "x", "y", "z" FROM (SELECT "tick", "entity_index" AS "e", "m_iTeamNum" AS "tm", "m_iPrimaryLane" AS "ln", ROUND("CBodyComponent__m_cellX" * 512 + "CBodyComponent__m_vecX" - 32768) AS "x", ROUND("CBodyComponent__m_cellY" * 512 + "CBodyComponent__m_vecY" - 32768) AS "y", ROUND("CBodyComponent__m_cellZ" * 512 + "CBodyComponent__m_vecZ" - 32768) AS "z", LAG("m_iTeamNum") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "ptm" FROM CCitadelZipLineNode WHERE "m_iTeamNum" IS NOT NULL) WHERE "ptm" IS NULL OR "tm" <> "ptm"'
   ];
 
+  // deadlock-api takes at most 16 queries a job (POST 400 "At most 16 queries per job", live 2026-12-20): a version 4
+  // job posts EV3's queries 13 and 14 as this one (a column "k": 0 the spawner's rows, 1 the announcements), split
+  // back into results 13 and 14 before the text is built (evUnmerge), so EV4's first fourteen parts are EV3's.
+  var EV4_SPAWN_WARN = 'SELECT "tick", "e", "dt", "k" FROM (SELECT "tick", "entity_index" AS "e", "delta_type" AS "dt", 0 AS "k" ' +
+    'FROM CCitadelItemKothSpawner WHERE "delta_type" <> \'update\' UNION ALL SELECT "tick", -1 AS "e", \'\' AS "dt", 1 AS "k" ' +
+    'FROM HudGameAnnouncementEvent WHERE "title_locstring" = \'#Citadel_HUD_Koth_Warning\')';
+  var EV_MAX_QUERIES = 16;
+
+  function evQueries(level) {
+    if (level === 4) return EV_QUERIES.concat(EV3_QUERIES.slice(0, 2), [EV4_SPAWN_WARN], EV3_QUERIES.slice(4), EV4_QUERIES);
+    return level === 3 ? EV_QUERIES.concat(EV3_QUERIES) : EV_QUERIES;
+  }
+
+  // a version 4 job's results -> the seventeen of EV_QUERIES, EV3_QUERIES, EV4_QUERIES
+  function evUnmerge(res) {
+    var m = res[13] || [], spawn = [], warn = [];
+    for (var i = 0; i < m.length; i++) {
+      if (m[i].k === 1) warn.push({ tick: m[i].tick });
+      else spawn.push({ tick: m[i].tick, e: m[i].e, dt: m[i].dt });
+    }
+    return res.slice(0, 13).concat([spawn, warn], res.slice(14));
+  }
+
   var evs = {}; // match id (version 3: match id + ":3", version 4: + ":4") -> { state: working|done|failed, stage, w, postedAt, text, text2, text3, queries, err, failedAt }
 
   function evXhr(method, url, body, done) {
@@ -361,7 +384,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var key = level ? mid + ":" + level : mid;
     var ev = evs[key];
     if (ev && (ev.state !== "failed" || Date.now() - ev.failedAt < EV_RETRY_MS)) return ev;
-    ev = evs[key] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", text2: "", text3: "", text4: "", queries: level === 4 ? EV_QUERIES.concat(EV3_QUERIES, EV4_QUERIES) : level === 3 ? EV_QUERIES.concat(EV3_QUERIES) : EV_QUERIES, err: "", failedAt: 0 };
+    ev = evs[key] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", text2: "", text3: "", text4: "", level: level || 0, queries: evQueries(level), err: "", failedAt: 0 };
     // loadMatch keeps a failed load for the page's lifetime: drop it so the retry asks deadlock-api again
     if (matches[mid] && matches[mid].state !== "done" && matches[mid].state !== "loading") delete matches[mid];
     loadMatch(mid, function (entry) {
@@ -374,6 +397,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
   function evPost(ev, mid, info) {
     ev.stage = "post";
+    if (ev.queries.length > EV_MAX_QUERIES) { evFail(ev, "too many queries"); return; }
     var body = JSON.stringify({ match_id: Number(mid), queries: ev.queries, format: "ndjson" });
     evXhr("POST", DEMO_API, body, function (status, text) {
       if (status === 404) { evFail(ev, "nodemo"); return; }
@@ -435,9 +459,10 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (i >= urls.length) {
         ev.stage = "build";
         try {
+          if (ev.level === 4) results = evUnmerge(results);
           ev.text = evBuild(info, results); ev.text2 = evBuild(info, results, 2);
-          if (ev.queries.length > EV_QUERIES.length) ev.text3 = evBuild(info, results, 3);
-          if (ev.queries.length > EV_QUERIES.length + EV3_QUERIES.length) ev.text4 = evBuild(info, results, 4);
+          if (ev.level >= 3) ev.text3 = evBuild(info, results, 3);
+          if (ev.level === 4) ev.text4 = evBuild(info, results, 4);
         } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
         ev.state = "done";
         return;
