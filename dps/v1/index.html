@@ -2,15 +2,43 @@
 <meta charset="utf-8">
 <title>Detailed Postgame local storage v1</title>
 <script>
+/*! fzstd 0.1.1 (https://github.com/101arrowz/fzstd), vendored: the UMD build from https://unpkg.com/fzstd, with its
+ * module wrapper replaced by "var fzstd = ...", the code itself unchanged.
+ *
+ * MIT License
+ *
+ * Copyright (c) 2020 Arjun Barrett
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=Uint16Array,n=Int16Array,a=Uint32Array,s=Int32Array,i=function(r,e,n){if(t.prototype.slice)return t.prototype.slice.call(r,e,n);(null==e||e<0)&&(e=0),(null==n||n>r.length)&&(n=r.length);var a=new t(n-e);return a.set(r.subarray(e,n)),a},o=function(r,e,n,a){if(t.prototype.fill)return t.prototype.fill.call(r,e,n,a);for((null==n||n<0)&&(n=0),(null==a||a>r.length)&&(a=r.length);n<a;++n)r[n]=e;return r},u=function(r,e,n,a){if(t.prototype.copyWithin)return t.prototype.copyWithin.call(r,e,n,a);for((null==n||n<0)&&(n=0),(null==a||a>r.length)&&(a=r.length);n<a;)r[e++]=r[n++]};_e.ZstdErrorCode={InvalidData:0,WindowSizeTooLarge:1,InvalidBlockType:2,FSEAccuracyTooHigh:3,DistanceTooFarBack:4,UnexpectedEOF:5};var h=["invalid zstd data","window size too large (>2046MB)","invalid block type","FSE accuracy too high","match distance too far back","unexpected EOF"],f=function(r,t,e){var n=Error(t||h[r]);if(n.code=r,Error.captureStackTrace&&Error.captureStackTrace(n,f),!e)throw n;return n},l=function(r,t,e){for(var n=0,a=0;n<e;++n)a|=r[t++]<<(n<<3);return a},v=function(r,t){return(r[t]|r[t+1]<<8|r[t+2]<<16|r[t+3]<<24)>>>0},c=function(r,e){var n=r[0]|r[1]<<8|r[2]<<16;if(3126568==n&&253==r[3]){var a=r[4],i=a>>5&1,o=a>>2&1,u=3&a,h=a>>6;8&a&&f(0);var c=6-i,b=3==u?4:u,y=l(r,c,b),p=h?1<<h:i,w=l(r,c+=b,p)+(1==h&&256),g=w;if(!i){var d=1<<10+(r[5]>>3);g=d+(d>>3)*(7&r[5])}g>2145386496&&f(1);var m=new t((1==e?w||g:e?0:g)+12);return m[0]=1,m[4]=4,m[8]=8,{b:c+p,y:0,l:0,d:y,w:e&&1!=e?e:m.subarray(12),e:g,o:new s(m.buffer,0,3),u:w,c:o,m:Math.min(131072,g)}}if(25481893==(n>>4|r[3]<<20))return v(r,4)+8;f(0)},b=function(r){for(var t=0;1<<t<=r;++t);return t-1},y=function(a,s,i){var o=4+(s<<3),u=5+(15&a[s]);u>i&&f(3);for(var h=1<<u,l=h,v=-1,c=-1,y=-1,p=h,w=new r(512+(h<<2)),g=new n(w,0,256),d=new e(w,0,256),m=new e(w,512,h),z=512+(h<<1),E=new t(w,z,h),k=new t(w,z+h);v<255&&l>0;){var A=b(l+1),T=o>>3,x=(1<<A+1)-1,F=(a[T]|a[T+1]<<8|a[T+2]<<16)>>(7&o)&x,S=(1<<A)-1,B=x-l-1,I=F&S;if(I<B?(o+=A,F=I):(o+=A+1,F>S&&(F-=B)),g[++v]=--F,-1==F?(l+=F,E[--p]=v):l-=F,!F)do{var U=o>>3;c=(a[U]|a[U+1]<<8)>>(7&o)&3,o+=2,v+=c}while(3==c)}(v>255||l)&&f(0);for(var D=0,M=(h>>1)+(h>>3)+3,W=h-1,O=0;O<=v;++O){var j=g[O];if(j<1)d[O]=-j;else for(y=0;y<j;++y){E[D]=O;do{D=D+M&W}while(D>=p)}}for(D&&f(0),y=0;y<h;++y){var C=d[E[y]]++,H=k[y]=u-b(C);m[y]=(C<<H)-h}return[o+7>>3,{b:u,s:E,n:k,t:m}]},p=function(r,n){var a=0,s=-1,i=new t(292),u=r[n],h=i.subarray(0,256),l=i.subarray(256,268),v=new e(i.buffer,268);if(u<128){var c=y(r,n+1,6),p=c[1],w=c[0]<<3,g=r[n+=u];g||f(0);for(var d=0,m=0,z=p.b,E=z,k=(++n<<3)-8+b(g);!((k-=z)<w);){var A=k>>3;if(h[++s]=p.s[d+=(r[A]|r[A+1]<<8)>>(7&k)&(1<<z)-1],(k-=E)<w)break;h[++s]=p.s[m+=(r[A=k>>3]|r[A+1]<<8)>>(7&k)&(1<<E)-1],z=p.n[d],d=p.t[d],E=p.n[m],m=p.t[m]}++s>255&&f(0)}else{for(s=u-127;a<s;a+=2){var T=r[++n];h[a]=T>>4,h[a+1]=15&T}++n}var x=0;for(a=0;a<s;++a)(I=h[a])>11&&f(0),x+=I&&1<<I-1;var F=b(x)+1,S=1<<F,B=S-x;for(B&B-1&&f(0),h[s++]=b(B)+1,a=0;a<s;++a){var I;++l[h[a]=(I=h[a])&&F+1-I]}var U=new t(S<<1),D=U.subarray(0,S),M=U.subarray(S);for(v[F]=0,a=F;a>0;--a){var W=v[a];o(M,a,W,v[a-1]=W+l[a]*(1<<F-a))}for(v[0]!=S&&f(0),a=0;a<s;++a){var O=h[a];if(O){var j=v[O];o(D,a,j,v[O]=j+(1<<F-O))}}return[n,{n:M,b:F,s:D}]},w=y(new t([81,16,99,140,49,198,24,99,12,33,196,24,99,102,102,134,70,146,4]),0,6)[1],g=y(new t([33,20,196,24,99,140,33,132,16,66,8,33,132,16,66,8,33,68,68,68,68,68,68,68,68,36,9]),0,6)[1],d=y(new t([32,132,16,66,102,70,68,68,68,68,36,73,2]),0,5)[1],m=function(r,t){for(var e=r.length,n=new s(e),a=0;a<e;++a)n[a]=t,t+=1<<r[a];return n},z=new t(new s([0,0,0,0,16843009,50528770,134678020,202050057,269422093]).buffer,0,36),E=m(z,0),k=new t(new s([0,0,0,0,0,0,0,0,16843009,50528770,117769220,185207048,252579084,16]).buffer,0,53),A=m(k,3),T=function(r,t,e){var n=r.length,a=t.length,s=r[n-1],i=(1<<e.b)-1,o=-e.b;s||f(0);for(var u=0,h=e.b,l=(n<<3)-8+b(s)-h,v=-1;l>o&&v<a;){var c=l>>3;t[++v]=e.s[u=(u<<h|(r[c]|r[c+1]<<8|r[c+2]<<16)>>(7&l))&i],l-=h=e.n[u]}l==o&&v+1==a||f(0)},x=function(r,t,e){var n=6,a=t.length+3>>2,s=a<<1,i=a+s;T(r.subarray(n,n+=r[0]|r[1]<<8),t.subarray(0,a),e),T(r.subarray(n,n+=r[2]|r[3]<<8),t.subarray(a,s),e),T(r.subarray(n,n+=r[4]|r[5]<<8),t.subarray(s,i),e),T(r.subarray(n),t.subarray(i),e)},F=function(r,n,a){var s,u=n.b,h=r[u],l=h>>1&3;n.l=1&h;var v=h>>3|r[u+1]<<5|r[u+2]<<13,c=(u+=3)+v;if(1==l){if(u>=r.length)return;return n.b=u+1,a?(o(a,r[u],n.y,n.y+=v),a):o(new t(v),r[u])}if(!(c>r.length)){if(0==l)return n.b=c,a?(a.set(r.subarray(u,c),n.y),n.y+=v,a):i(r,u,c);if(2==l){var m=r[u],F=3&m,S=m>>2&3,B=m>>4,I=0,U=0;F<2?1&S?B|=r[++u]<<4|(2&S&&r[++u]<<12):B=m>>3:(U=S,S<2?(B|=(63&r[++u])<<4,I=r[u]>>6|r[++u]<<2):2==S?(B|=r[++u]<<4|(3&r[++u])<<12,I=r[u]>>2|r[++u]<<6):(B|=r[++u]<<4|(63&r[++u])<<12,I=r[u]>>6|r[++u]<<2|r[++u]<<10)),++u;var D=a?a.subarray(n.y,n.y+n.m):new t(n.m),M=D.length-B;if(0==F)D.set(r.subarray(u,u+=B),M);else if(1==F)o(D,r[u++],M);else{var W=n.h;if(2==F){var O=p(r,u);I+=u-(u=O[0]),n.h=W=O[1]}else W||f(0);(U?x:T)(r.subarray(u,u+=I),D.subarray(M),W)}var j=r[u++];if(j){255==j?j=32512+(r[u++]|r[u++]<<8):j>127&&(j=j-128<<8|r[u++]);var C=r[u++];3&C&&f(0);for(var H=[g,d,w],L=2;L>-1;--L){var Z=C>>2+(L<<1)&3;if(1==Z){var q=new t([0,0,r[u++]]);H[L]={s:q.subarray(2,3),n:q.subarray(0,1),t:new e(q.buffer,0,1),b:0}}else 2==Z?(u=(s=y(r,u,9-(1&L)))[0],H[L]=s[1]):3==Z&&(n.t||f(0),H[L]=n.t[L])}var G=n.t=H,J=G[0],K=G[1],N=G[2],P=r[c-1];P||f(0);var Q=(c<<3)-8+b(P)-N.b,R=Q>>3,V=0,X=(r[R]|r[R+1]<<8)>>(7&Q)&(1<<N.b)-1,Y=(r[R=(Q-=K.b)>>3]|r[R+1]<<8)>>(7&Q)&(1<<K.b)-1,$=(r[R=(Q-=J.b)>>3]|r[R+1]<<8)>>(7&Q)&(1<<J.b)-1;for(++j;--j;){var _=N.s[X],rr=N.n[X],tr=J.s[$],er=J.n[$],nr=K.s[Y],ar=K.n[Y],sr=1<<nr,ir=sr+((r[R=(Q-=nr)>>3]|r[R+1]<<8|r[R+2]<<16|r[R+3]<<24)>>>(7&Q)&sr-1);R=(Q-=k[tr])>>3;var or=A[tr]+((r[R]|r[R+1]<<8|r[R+2]<<16)>>(7&Q)&(1<<k[tr])-1);R=(Q-=z[_])>>3;var ur=E[_]+((r[R]|r[R+1]<<8|r[R+2]<<16)>>(7&Q)&(1<<z[_])-1);if(R=(Q-=rr)>>3,X=N.t[X]+((r[R]|r[R+1]<<8)>>(7&Q)&(1<<rr)-1),R=(Q-=er)>>3,$=J.t[$]+((r[R]|r[R+1]<<8)>>(7&Q)&(1<<er)-1),R=(Q-=ar)>>3,Y=K.t[Y]+((r[R]|r[R+1]<<8)>>(7&Q)&(1<<ar)-1),ir>3)n.o[2]=n.o[1],n.o[1]=n.o[0],n.o[0]=ir-=3;else{var hr=ir-(0!=ur);hr?(ir=3==hr?n.o[0]-1:n.o[hr],hr>1&&(n.o[2]=n.o[1]),n.o[1]=n.o[0],n.o[0]=ir):ir=n.o[0]}for(L=0;L<ur;++L)D[V+L]=D[M+L];M+=ur;var fr=(V+=ur)-ir;if(fr<0){var lr=-fr,vr=n.e+fr;for(lr>or&&(lr=or),L=0;L<lr;++L)D[V+L]=n.w[vr+L];V+=lr,or-=lr,fr=0}for(L=0;L<or;++L)D[V+L]=D[fr+L];V+=or}if(V!=M)for(;M<D.length;)D[V++]=D[M++];else V=D.length;a?n.y+=V:D=i(D,0,V)}else if(a){if(n.y+=B,M)for(L=0;L<B;++L)D[L]=D[M+L]}else M&&(D=i(D,M));return n.b=c,D}f(2)}},S=function(r,e){if(1==r.length)return r[0];for(var n=new t(e),a=0,s=0;a<r.length;++a){var i=r[a];n.set(i,s),s+=i.length}return n};function B(r,t){for(var e=[],n=+!t,a=0,s=0;r.length;){var i=c(r,n||t);if("object"==typeof i){for(n?(t=null,i.w.length==i.u&&(e.push(t=i.w),s+=i.u)):(e.push(t),i.e=0);!i.l;){var o=F(r,i,t);o||f(5),t?i.e=i.y:(e.push(o),s+=o.length,u(i.w,0,o.length),i.w.set(o,i.w.length-o.length))}a=i.b+4*i.c}else a=i;r=r.subarray(a)}return S(e,s)}_e.decompress=B;var I=function(){function r(r){this.ondata=r,this.c=[],this.l=0,this.z=0}return r.prototype.push=function(r,e){if("number"==typeof this.s){var n=Math.min(r.length,this.s);r=r.subarray(n),this.s-=n}var a=r.length+this.l;if(!this.s){if(e){if(!a)return void this.ondata(new t(0),!0);a<5&&f(5)}else if(a<18)return this.c.push(r),void(this.l=a);if(this.l&&(this.c.push(r),r=S(this.c,a),this.c=[],this.l=0),"number"==typeof(this.s=c(r)))return this.push(r,e)}if("number"!=typeof this.s){if(a<(this.z||3))return e&&f(5),this.c.push(r),void(this.l=a);if(this.l&&(this.c.push(r),r=S(this.c,a),this.c=[],this.l=0),!this.z&&a<(this.z=2&r[this.s.b]?4:3+(r[this.s.b]>>3|r[this.s.b+1]<<5|r[this.s.b+2]<<13)))return e&&f(5),this.c.push(r),void(this.l=a);for(this.z=0;;){var s=F(r,this.s);if(!s){e&&f(5);var i=r.subarray(this.s.b);return this.s.b=0,this.c.push(i),void(this.l+=i.length)}if(this.ondata(s,!1),u(this.s.w,0,s.length),this.s.w.set(s,this.s.w.length-s.length),this.s.l){var o=r.subarray(this.s.b);return this.s=4*this.s.c,void this.push(o,e)}}}else e&&f(5)},r}();_e.Decompress=I;return _e})();
 // Detailed Post Scoreboard Menu (pak11) and Observer HUD's post-game board (pak10): the board's own row layout.
 // Same fragment-in / title-out transport as ../../ (HP Colors) and ../../oh/v2/, its own prefix and key. The data
 // stays in this origin's localStorage in Steam's CEF profile, not on a server. Key (never another mod's):
 //   hantu.detailed_postgame.v1/prefs   {"v":1,"rows":[seven stat keys, "" for an empty row],"clicked":true}, at most
 //   512 chars (the page checks v and rows)
 // Ops (request {i,o,...} in the URL fragment): hello, r (read), w (write, c = the record as text), it (one player's
-// item purchases: m = match id, h = hero id), mp (the match replay's data, chunk k of n: m = match id, k = chunk).
-// "it" and "mp" read deadlock-api's public match metadata (the only request this page sends anywhere; nothing is
-// stored). "it" replies v = [[item class name, bought s, sold s (0: kept)], ...] in purchase order, x = 0 when
+// item purchases: m = match id, h = hero id), mp (the match replay's data, chunk k of n: m = match id, k = chunk; "v": 2
+// asks for version 2, RP2 = RP1 + every purchase + the mid-boss kills), ev (the match's demo events, chunk k of n: m = match
+// id, k = chunk; the first request starts a deadlock-api demo job, see the "ev" block below).
+// "it" and "mp" read deadlock-api's public match metadata (the only request this page sends anywhere, besides the demo
+// job of "ev"; nothing is stored). "it" replies v = [[item class name, bought s, sold s (0: kept)], ...] in purchase order, x = 0 when
 // deadlock-api does not have the match or the hero is not in it. "mp" replies d = chunk k of the replay text (see
 // replayText), n = the chunk count, x = 0 when deadlock-api does not have the match or has no positions for it.
 (function () {
@@ -161,8 +189,11 @@
   //   objectives  team objective id.team.destroyed time s (0: never destroyed), comma separated
   //   positions   per player in order, 5 characters per sample (one a second from 0 s): x and y in 2 characters each
   //               (12 bits over the minimap square, 0 = west / north edge), then health 0..63 (0: dead)
+  // Version 2 (request "v": 2): the tag is RP2 and two sections follow the positions:
+  //   buys        slot.bought s.item id.upgrade id.sold s.upgrade_info, every players[].items[] row in the metadata order
+  //   midboss     destroyed s.team killed.team claimed (0 / 1, 9: none), every mid_boss[] row
   // Characters are the URL-safe base64 alphabet (B64). Returns "" when the match has no positions.
-  function replayText(info) {
+  function replayText(info, version) {
     var mp = info.match_paths;
     if (!mp || !Array.isArray(mp.paths) || !mp.paths.length) return "";
     var xr = mp.x_resolution || 16383, yr = mp.y_resolution || 16383;
@@ -206,7 +237,354 @@
       if (typeof obj[o].team_objective_id !== "number") continue;
       objectives.push([obj[o].team_objective_id, obj[o].team | 0, obj[o].destroyed_time_s | 0].join("."));
     }
-    return ["RP1", info.duration_s | 0, mp.interval_s || 1, players.join(","), deaths.join(","), objectives.join(","), pos.join("")].join("|");
+    var parts = ["RP" + (version === 2 ? 2 : 1), info.duration_s | 0, mp.interval_s || 1, players.join(","), deaths.join(","), objectives.join(","), pos.join("")];
+    if (version === 2) {
+      // buys: every players[].items[] row in the metadata order, slot.bought s.item id.upgrade id.sold s (0: kept).upgrade_info
+      // midboss: every mid_boss[] row, destroyed s.team killed.team claimed (0 / 1, 9: none)
+      var buys = [], boss = [];
+      for (var b = 0; b < info.players.length; b++) {
+        var bought = Array.isArray(info.players[b].items) ? info.players[b].items : [];
+        for (var i2 = 0; i2 < bought.length; i2++) {
+          buys.push([info.players[b].player_slot, bought[i2].game_time_s | 0, bought[i2].item_id || 0, bought[i2].upgrade_id || 0,
+            bought[i2].sold_time_s | 0, bought[i2].upgrade_info || 0].join("."));
+        }
+      }
+      var mid = Array.isArray(info.mid_boss) ? info.mid_boss : [];
+      var side = function (team) { return team === 0 || team === 1 ? team : 9; };
+      for (var m = 0; m < mid.length; m++) boss.push([mid[m].destroyed_time_s | 0, side(mid[m].team_killed), side(mid[m].team_claimed)].join("."));
+      parts.push(buys.join(","), boss.join(","));
+    }
+    return parts.join("|");
+  }
+
+
+  // ---- op "ev": the match's demo events (see CONTRACT.md section 1 of the replay v2 notes) ----
+  // The first "ev" request for a match runs, once per page load (a failure is retried by a request after 30 s):
+  //   meta (loadMatch) -> post (deadlock-api demo job with EV_QUERIES) -> queued / running (polled every 3 s, at most
+  //   8 minutes) -> fetch (every result_urls[i], zstd ndjson, decompressed here with the vendored fzstd) -> build
+  //   (the EV1 text) -> done. Replies: working {x:0,s,w,q}, done {x:1,n,k,d}, failed {ok:false,e}.
+  // Measured for 151652821 (ten queries, 27 KB of zstd in all): 7 to 11 s in deadlock-api, 21 s from the first request to
+  // the finished text when the job had to wait for a worker.
+  var DEMO_API = "https://api.deadlock-api.com/v1/matches/demo/query";
+  var EV_POLL_MS = 3000;
+  var EV_MAX_MS = 8 * 60 * 1000;
+  var EV_RETRY_MS = 30000;
+  var EV_CHUNK = 3500;
+  var EV_SEED = 0x31415926;
+  var TICK_RATE = 64;
+  // Table names are NOT quoted: the job collects the tables it must parse from the SQL text, and "HeroKilledEvent"
+  // (quoted, exact case) is rejected with a 400 ("table not found") while the bare name works. Columns are quoted.
+  // Window functions (LAG / MAX OVER) keep the per-tick controller and game rules tables down to their changes: the
+  // controller table has 2.4 million rows (4 MB zstd) in a 44-minute match, these answers are 16 + 242 + 2 rows.
+  var EV_QUERIES = [
+    // 0 K: HeroKilledEvent; entindex_* are entity indices (the pawn's), assisters an array of them
+    'SELECT "tick", "entindex_victim" AS "v", "entindex_attacker" AS "a", "entindex_assisters" AS "s", "killer_ability_id" AS "ab", "killfeed_gold" AS "g", "first_blood" AS "fb" FROM HeroKilledEvent',
+    // 1 B: SoulBagPickupEvent; pickup_player / victim_player are pawn handles
+    'SELECT "tick", "pickup_player" AS "p", "victim_player" AS "o", "killfeed_gold" AS "g" FROM SoulBagPickupEvent',
+    // 2 J: RejuvStatusEvent (event_type 4: a player picked up a rejuvenator crystal)
+    'SELECT "tick", "player_pawn" AS "p", "event_type" AS "ty", "user_team" AS "ut", "killing_team" AS "kt" FROM RejuvStatusEvent',
+    // 3 O: BossKilledEvent
+    'SELECT "tick", "objective_team" AS "tm", "objective_mask_change" AS "mk", "entity_killed_class" AS "c", "entity_killer" AS "k", "killfeed_gold" AS "g" FROM BossKilledEvent',
+    // 4 U: the urn entity (only creates and deletes, never the per-tick updates)
+    'SELECT "tick", "entity_index" AS "e", "delta_type" AS "dt", "m_iTeamNum" AS "tm", "CBodyComponent__m_cellX" AS "cx", "CBodyComponent__m_cellY" AS "cy", "CBodyComponent__m_vecX" AS "vx", "CBodyComponent__m_vecY" AS "vy" FROM CCitadelItemPickupIdol WHERE "delta_type" <> \'update\'',
+    // 5 R: urn deliveries, the team-wide soul burst (currency_type 0 = souls, currency_source 3)
+    'SELECT "tick", "userid" AS "u", "delta" AS "d" FROM CurrencyChangedEvent WHERE "currency_type" = 0 AND "currency_source" = 3',
+    // 6 D/C: ImportantAbilityUsedEvent (player / caster are pawn handles)
+    'SELECT "tick", "player" AS "p", "caster" AS "c", "ability_name" AS "n" FROM ImportantAbilityUsedEvent',
+    // 7 controllers: entity_index -> m_steamID (reduced to its low 32 bits, the metadata account_id: a steamID64 does
+    // not survive JSON.parse as a double) and m_hHeroPawn (16777215 = none)
+    'SELECT DISTINCT "e", CAST("sid" % 4294967296 AS BIGINT) AS "acc", "hp" FROM (SELECT "entity_index" AS "e", MAX("m_steamID") OVER (PARTITION BY "entity_index") AS "sid", "m_hHeroPawn" AS "hp" FROM CCitadelPlayerController WHERE "m_hHeroPawn" IS NOT NULL)',
+    // 8 L: ultimate cooldown start / end per controller, only the rows where either changed
+    'SELECT "tick", "e", "s", "en" FROM (SELECT "tick", "entity_index" AS "e", "m_PlayerDataGlobal__m_flUltimateCooldownStart" AS "s", "m_PlayerDataGlobal__m_flUltimateCooldownEnd" AS "en", LAG("m_PlayerDataGlobal__m_flUltimateCooldownStart") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "ps", LAG("m_PlayerDataGlobal__m_flUltimateCooldownEnd") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "pe" FROM CCitadelPlayerController WHERE "m_PlayerDataGlobal__m_flUltimateCooldownStart" IS NOT NULL AND "m_PlayerDataGlobal__m_flUltimateCooldownEnd" IS NOT NULL) WHERE "ps" IS NULL OR "s" <> "ps" OR "en" <> "pe"',
+    // 9 game rules: pause flag, total paused ticks and the game start time (curtime), only the rows where one changed
+    'SELECT "tick", "pa", "pt", "gst" FROM (SELECT "tick", "m_pGameRules__m_bGamePaused" AS "pa", "m_pGameRules__m_nTotalPausedTicks" AS "pt", "m_pGameRules__m_flGameStartTime" AS "gst", LAG("m_pGameRules__m_bGamePaused") OVER (ORDER BY "tick") AS "ppa", LAG("m_pGameRules__m_nTotalPausedTicks") OVER (ORDER BY "tick") AS "ppt", LAG("m_pGameRules__m_flGameStartTime") OVER (ORDER BY "tick") AS "pgst" FROM CCitadelGameRulesProxy WHERE "m_pGameRules__m_bGamePaused" IS NOT NULL AND "m_pGameRules__m_nTotalPausedTicks" IS NOT NULL) WHERE "ppa" IS NULL OR "pa" <> "ppa" OR "pt" <> "ppt" OR "gst" <> "pgst"'
+  ];
+
+  var evs = {}; // match id -> { state: working|done|failed, stage, w, postedAt, text, err, failedAt }
+
+  function evXhr(method, url, body, done) {
+    var xhr = null;
+    try {
+      xhr = new XMLHttpRequest();
+      xhr.open(method, url);
+      xhr.timeout = API_TIMEOUT_MS;
+      if (body !== null) xhr.setRequestHeader("Content-Type", "application/json");
+    } catch (error) {
+      done(0, "no request");
+      return;
+    }
+    xhr.onload = function () { done(xhr.status, xhr.responseText); };
+    xhr.onerror = function () { done(0, "network"); };
+    xhr.ontimeout = function () { done(0, "timeout"); };
+    try { xhr.send(body); } catch (error) { done(0, "no request"); }
+  }
+
+  function evFail(ev, code) {
+    if (ev.state !== "working") return;
+    ev.state = "failed";
+    ev.err = String(code).slice(0, 160);
+    ev.failedAt = Date.now();
+  }
+
+  function evStart(mid) {
+    var ev = evs[mid];
+    if (ev && (ev.state !== "failed" || Date.now() - ev.failedAt < EV_RETRY_MS)) return ev;
+    ev = evs[mid] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", err: "", failedAt: 0 };
+    // loadMatch keeps a failed load for the page's lifetime: drop it so the retry asks deadlock-api again
+    if (matches[mid] && matches[mid].state !== "done" && matches[mid].state !== "loading") delete matches[mid];
+    loadMatch(mid, function (entry) {
+      if (entry.state === "error") { evFail(ev, entry.error || "metadata"); return; }
+      if (entry.state !== "done") { evFail(ev, "nometa"); return; }
+      evPost(ev, mid, entry.info);
+    });
+    return ev;
+  }
+
+  function evPost(ev, mid, info) {
+    ev.stage = "post";
+    var body = JSON.stringify({ match_id: Number(mid), queries: EV_QUERIES, format: "ndjson" });
+    evXhr("POST", DEMO_API, body, function (status, text) {
+      if (status === 404) { evFail(ev, "nodemo"); return; }
+      if (status === 429) { evFail(ev, "rate"); return; }
+      var job = null;
+      try { job = JSON.parse(text); } catch (error) { job = null; }
+      if (status !== 200 && status !== 202) { evFail(ev, status ? "post http " + status : "post " + text); return; }
+      if (!job || typeof job.job_id !== "string" || !/^[0-9a-zA-Z_-]{1,80}$/.test(job.job_id)) { evFail(ev, "post bad reply"); return; }
+      ev.postedAt = Date.now();
+      ev.stage = "queued";
+      evPoll(ev, info, job.job_id);
+    });
+  }
+
+  function evPoll(ev, info, jobId) {
+    evXhr("GET", DEMO_API + "/" + jobId, null, function (status, text) {
+      if (status === 429) { evFail(ev, "rate"); return; }
+      var job = null;
+      try { job = JSON.parse(text); } catch (error) { job = null; }
+      if (status === 404) { evFail(ev, "nodemo"); return; }
+      if (status !== 200 || !job) { evFail(ev, status ? "poll http " + status : "poll " + text); return; }
+      ev.w = typeof job.estimated_wait_seconds === "number" ? job.estimated_wait_seconds : -1;
+      if (job.status === "failed") {
+        var why = String(job.error || "job failed");
+        evFail(ev, /no demo|not found|not available/i.test(why) ? "nodemo" : why);
+        return;
+      }
+      if (job.status === "done") {
+        if (!Array.isArray(job.result_urls) || job.result_urls.length !== EV_QUERIES.length) { evFail(ev, "bad result list"); return; }
+        ev.stage = "fetch";
+        evFetch(ev, info, job.result_urls);
+        return;
+      }
+      if (Date.now() - ev.postedAt > EV_MAX_MS) { evFail(ev, "timeout"); return; }
+      ev.stage = job.status === "running" ? "running" : "queued";
+      setTimeout(function () { evPoll(ev, info, jobId); }, EV_POLL_MS);
+    });
+  }
+
+  function evText(bytes) {
+    if (typeof TextDecoder === "function") return new TextDecoder("utf-8").decode(bytes);
+    var out = "";
+    for (var i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+    return out;
+  }
+
+  // ndjson rows -> objects (an empty result is a zero-length zstd frame)
+  function evRows(bytes) {
+    var lines = evText(bytes).split("\n");
+    var rows = [];
+    for (var i = 0; i < lines.length; i++) if (lines[i]) rows.push(JSON.parse(lines[i]));
+    return rows;
+  }
+
+  function evFetch(ev, info, urls) {
+    var results = [];
+    var next = function (i) {
+      if (ev.state !== "working") return;
+      if (i >= urls.length) {
+        ev.stage = "build";
+        try { ev.text = evBuild(info, results); } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
+        ev.state = "done";
+        return;
+      }
+      fetch(urls[i]).then(function (response) {
+        if (!response.ok) throw new Error("download http " + response.status);
+        return response.arrayBuffer();
+      }).then(function (buffer) {
+        results.push(evRows(fzstd.decompress(new Uint8Array(buffer))));
+        next(i + 1);
+      }).then(null, function (error) {
+        evFail(ev, error && error.message ? error.message : "download");
+      });
+    };
+    next(0);
+  }
+
+  // Time base (checked against 151652821 and 151652811, which has one 41 s pause):
+  //  * demo tick 0 is the start of the match clock; the server runs at 64 ticks a second; the metadata clock
+  //    (death_details[].game_time_s, whole seconds, floored) = (tick - paused ticks) / 64 - offset. A kill at tick 22641
+  //    = 353.77 s against a metadata death at 353 s.
+  //  * CCitadelGameRules m_nTotalPausedTicks only changes when a pause ends (0 -> 2651 at the unpause tick, the
+  //    m_bGamePaused = true row sits at the pause start tick, 57881 = 904.4 s, metadata match_pauses 904 s / 41 s), so
+  //    the paused ticks before a tick = pt of the last row + (tick - row tick) while that row is paused.
+  //  * the ultimate cooldown floats (m_flUltimateCooldownStart / End) are curtime, NOT tick / 64: curtime = game start
+  //    time (m_flGameStartTime, 47.67 s in 151652821, curtime at tick 0) + tick / 64 as long as the game runs, and
+  //    curtime stands still while the game is paused. So (curtime - m_flGameStartTime) is already the match clock
+  //    (paused time left out) and needs no paused ticks: 94 of the 100 start changes that coincide with an
+  //    ImportantAbilityUsedEvent cast of the same player fall on the cast's exact tick with that formula, none of them
+  //    with curtime = tick / 64 (1 of 224); after the 41 s pause (151652811) 42 casts match with "curtime frozen" and 1
+  //    with "curtime keeps running".
+  //  * handles: a pawn handle's low 14 bits are the entity index (16777215 = none). The controller's entity index is
+  //    not the slot: userid of a CurrencyChangedEvent = controller entity index - 1.
+  function evPaused(rules, tick) {
+    var last = null;
+    for (var i = 0; i < rules.length && rules[i].tick <= tick; i++) last = rules[i];
+    if (!last) return 0;
+    return last.pt + (last.pa ? tick - last.tick : 0);
+  }
+  function evGameStart(rules, tick) {
+    var last = rules[0];
+    for (var i = 0; i < rules.length && rules[i].tick <= tick; i++) last = rules[i];
+    return last.gst;
+  }
+  function evByTick(rows) {
+    var tagged = [];
+    for (var i = 0; i < rows.length; i++) tagged.push([rows[i].tick, i]);
+    tagged.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    var out = [];
+    for (var j = 0; j < tagged.length; j++) out.push(rows[tagged[j][1]]);
+    return out;
+  }
+  function evTeam(team, other) { return team === 2 ? 0 : team === 3 ? 1 : other; }
+
+  function evBuild(info, res) {
+    var K = evByTick(res[0]), B = evByTick(res[1]), J = evByTick(res[2]), O = evByTick(res[3]);
+    var U = evByTick(res[4]), R = evByTick(res[5]), C = evByTick(res[6]), ctrl = res[7];
+    var L = evByTick(res[8]), rules = evByTick(res[9]);
+    var slotByAccount = {}, teamBySlot = {}, deathsBySlot = {};
+    for (var p = 0; p < info.players.length; p++) {
+      var pl = info.players[p];
+      slotByAccount[pl.account_id] = pl.player_slot;
+      teamBySlot[pl.player_slot] = pl.team | 0;
+      deathsBySlot[pl.player_slot] = Array.isArray(pl.death_details) ? pl.death_details : [];
+    }
+    var ctrlSlot = {}, pawnSlot = {};
+    for (var c = 0; c < ctrl.length; c++) {
+      var slot = slotByAccount[ctrl[c].acc];
+      if (!slot) continue;
+      ctrlSlot[ctrl[c].e] = slot;
+      if (typeof ctrl[c].hp === "number" && ctrl[c].hp !== 16777215) pawnSlot[ctrl[c].hp & 0x3FFF] = slot;
+    }
+    var slotOf = function (handle) { return typeof handle === "number" && pawnSlot[handle & 0x3FFF] || 0; };
+
+    // calibration: the median of (clock before the offset) - (metadata death time) over the kills that match a death
+    var diffs = [];
+    for (var k = 0; k < K.length; k++) {
+      var victim = slotOf(K[k].v);
+      var raw = (K[k].tick - evPaused(rules, K[k].tick)) / TICK_RATE;
+      var deaths = deathsBySlot[victim] || [];
+      var best = null;
+      for (var d = 0; d < deaths.length; d++) {
+        var diff = raw - deaths[d].game_time_s;
+        if (Math.abs(diff) <= 3 && (best === null || Math.abs(diff) < Math.abs(best))) best = diff;
+      }
+      if (best !== null) diffs.push(best);
+    }
+    diffs.sort(function (a, b) { return a - b; });
+    var half = diffs.length >> 1;
+    var median = !diffs.length ? 0 : diffs.length % 2 ? diffs[half] : (diffs[half - 1] + diffs[half]) / 2;
+    var offset = Math.floor(median); // whole seconds: the metadata seconds are floored
+    var clock = function (tick) { return Math.floor(((tick - evPaused(rules, tick)) / TICK_RATE - offset) * 10 + 1e-6); };
+    var curtime = function (tick, value) { return Math.floor((value - evGameStart(rules, tick) - offset) * 10 + 1e-6); };
+    var totalPaused = rules.length ? evPaused(rules, rules[rules.length - 1].tick) : 0;
+
+    var kills = [];
+    for (var a = 0; a < K.length; a++) {
+      var row = K[a];
+      var vs = slotOf(row.v), ks = row.a === row.v ? 0 : slotOf(row.a), assists = "";
+      for (var s = 0; Array.isArray(row.s) && s < row.s.length; s++) {
+        var as = slotOf(row.s[s]);
+        if (as && as !== vs && as !== ks) assists += as.toString(36);
+      }
+      kills.push([clock(row.tick), vs, ks, assists, row.g || 0, row.ab || 0, row.fb ? 1 : 0].join("."));
+    }
+    var bags = [];
+    for (var b = 0; b < B.length; b++) bags.push([clock(B[b].tick), slotOf(B[b].p), slotOf(B[b].o), B[b].g || 0].join("."));
+    var rejuv = [];
+    for (var j = 0; j < J.length; j++) rejuv.push([clock(J[j].tick), slotOf(J[j].p), J[j].ty, evTeam(J[j].ut, 9), evTeam(J[j].kt, 9)].join("."));
+    var bosses = [];
+    for (var o = 0; o < O.length; o++) {
+      var mask = typeof O[o].mk === "number" ? O[o].mk : "";
+      bosses.push([clock(O[o].tick), O[o].c, evTeam(O[o].tm, 4), mask, slotOf(O[o].k), O[o].g || 0].join("."));
+    }
+
+    // urn. The create of an entity index that was not deleted since its last create is the 60 s snapshot: skipped.
+    // World x = (cell - 64) * 512 + vec (a walker at cell 50, vec 128 is at -7040: BossKilledEvent entity_position).
+    // Delivery: CurrencyChangedEvent currency_type 0 (souls) currency_source 3, ASSUMED to be the urn and checked on
+    // 151652821: exactly four bursts of 6 rows (24 rows, one per player of a team, equal delta), r0 247 souls at 799.5 s,
+    // r0 469 at 1276.0 s, r0 691 at 1539.4 s, r1 1024 at 2064.1 s: the amount grows with the match clock, as the urn
+    // reward does, the bursts come 177 s / 321 s / 186 s / 250 s after an urn entity was deleted (= picked up: the
+    // delete is the pickup, a dropped urn is re-created with the carrier's team 2 / 3 and deleted again when picked up;
+    // the delivery itself leaves no entity event) and no other currency_source has this team-wide shape. userid =
+    // controller entity index - 1 (-1 for some rows), the burst's team is the majority team of its known players.
+    var urn = [], alive = {}, where = {};
+    var world = function (cell, vec) { return Math.round(((typeof cell === "number" ? cell : 64) - 64) * 512 + (typeof vec === "number" ? vec : 0)); };
+    for (var u = 0; u < U.length; u++) {
+      var ur = U[u];
+      if (ur.dt === "create") {
+        if (alive[ur.e]) continue;
+        alive[ur.e] = true;
+        where[ur.e] = [world(ur.cx, ur.vx), world(ur.cy, ur.vy)];
+        var kind = ur.tm === 4 ? "s" : ur.tm === 2 ? "d0" : ur.tm === 3 ? "d1" : "";
+        if (kind) urn.push([ur.tick, kind + "." + where[ur.e][0] + "." + where[ur.e][1]]);
+      } else if (ur.dt === "delete") {
+        if (!alive[ur.e]) continue;
+        alive[ur.e] = false;
+        var at = where[ur.e] || [0, 0];
+        urn.push([ur.tick, "p." + at[0] + "." + at[1]]);
+      }
+    }
+    for (var r = 0; r < R.length;) {
+      var end = r, votes = [0, 0];
+      while (end < R.length && R[end].tick === R[r].tick) {
+        var who = ctrlSlot[R[end].u + 1];
+        if (who) votes[teamBySlot[who] ? 1 : 0]++;
+        end++;
+      }
+      if (votes[0] || votes[1]) urn.push([R[r].tick, "r" + (votes[1] > votes[0] ? 1 : 0) + "." + R[r].d + ".0"]);
+      r = end;
+    }
+    urn.sort(function (x, y) { return x[0] - y[0]; });
+    var urnText = [];
+    for (var n = 0; n < urn.length; n++) urnText.push(clock(urn[n][0]) + "." + urn[n][1]);
+
+    var dict = [], dictIndex = {}, casts = [];
+    for (var m = 0; m < C.length; m++) {
+      if (typeof C[m].n !== "string") continue;
+      if (dictIndex[C[m].n] === undefined) { dictIndex[C[m].n] = dict.length; dict.push(murmur2(C[m].n, EV_SEED)); }
+      casts.push([clock(C[m].tick), slotOf(C[m].c || C[m].p), dictIndex[C[m].n]].join("."));
+    }
+
+    var ult = [];
+    for (var l = 0; l < L.length && rules.length; l++) {
+      var who2 = ctrlSlot[L[l].e];
+      if (!who2) continue;
+      var from = curtime(L[l].tick, L[l].s), to = curtime(L[l].tick, L[l].en);
+      if (to > from) ult.push([who2, from, to].join("."));
+    }
+    return ["EV1", offset * 10 + "." + diffs.length + "." + Math.round(totalPaused / TICK_RATE), kills.join(","), bags.join(","),
+      rejuv.join(","), bosses.join(","), urnText.join(","), dict.join(","), casts.join(","), ult.join(",")].join("|");
+  }
+
+  function evReply(id, mid, part) {
+    var ev = evStart(mid);
+    if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
+    if (ev.state === "working") {
+      reply({ i: id, o: "ev", ok: true, x: 0, s: ev.stage, w: ev.w, q: ev.postedAt ? Math.floor((Date.now() - ev.postedAt) / 1000) : -1 });
+      return;
+    }
+    var total = Math.ceil(ev.text.length / EV_CHUNK);
+    if (part >= total) { reply({ i: id, o: "ev", ok: false, e: "no such chunk" }); return; }
+    reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: ev.text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
   }
 
   function reply(message) {
@@ -236,7 +614,7 @@
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev" });
         return;
       }
       if (request.o === "r") {
@@ -268,14 +646,30 @@
         loadMatch(mid, function (entry) {
           if (entry.state === "error") { reply({ i: id, o: "mp", ok: false, e: entry.error }); return; }
           if (entry.state !== "done") { reply({ i: id, o: "mp", ok: true, x: 0 }); return; }
-          if (entry.replay === null) {
-            try { entry.replay = replayText(entry.info); } catch (error) { entry.replay = ""; }
+          var text = "";
+          if (request.v === 2) {
+            if (entry.replay2 === undefined) {
+              try { entry.replay2 = replayText(entry.info, 2); } catch (error) { entry.replay2 = ""; }
+            }
+            text = entry.replay2;
+          } else {
+            if (entry.replay === null) {
+              try { entry.replay = replayText(entry.info); } catch (error) { entry.replay = ""; }
+            }
+            text = entry.replay;
           }
-          if (!entry.replay) { reply({ i: id, o: "mp", ok: true, x: 0 }); return; }
-          var total = Math.ceil(entry.replay.length / REPLAY_CHUNK);
+          if (!text) { reply({ i: id, o: "mp", ok: true, x: 0 }); return; }
+          var total = Math.ceil(text.length / REPLAY_CHUNK);
           if (part >= total) { reply({ i: id, o: "mp", ok: false, e: "no such chunk" }); return; }
-          reply({ i: id, o: "mp", ok: true, x: 1, n: total, k: part, d: entry.replay.slice(part * REPLAY_CHUNK, (part + 1) * REPLAY_CHUNK) });
+          reply({ i: id, o: "mp", ok: true, x: 1, n: total, k: part, d: text.slice(part * REPLAY_CHUNK, (part + 1) * REPLAY_CHUNK) });
         });
+        return;
+      }
+      if (request.o === "ev") {
+        var emid = String(request.m);
+        var epart = request.k;
+        if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
+        evReply(id, emid, epart);
         return;
       }
       if (request.o === "w") {
