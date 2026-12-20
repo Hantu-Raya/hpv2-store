@@ -37,7 +37,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 // item purchases: m = match id, h = hero id), mp (the match replay's data, chunk k of n: m = match id, k = chunk; "v": 2
 // asks for version 2, RP2 = RP1 + every purchase + the mid-boss kills), ev (the match's demo events, chunk k of n: m = match
 // id, k = chunk; the first request starts a deadlock-api demo job, see the "ev" block below; "v": 2 asks for EV2 = EV1 + the
-// hero heights, "v": 3 for EV3 = EV2 + the rifts (RF, RP) and each team's net worth (NW), see evRift and evNet).
+// hero heights, "v": 3 for EV3 = EV2 + the rifts (RF, RP) and each team's net worth (NW), see evRift and evNet, "v": 4 for
+// EV4 = EV3 + the zipline nodes' owners over time (ZN), see evZip).
 // "it" and "mp" read deadlock-api's public match metadata (the only request this page sends anywhere, besides the demo
 // job of "ev"; nothing is stored). "it" replies v = [[item class name, bought s, sold s (0: kept)], ...] in purchase order, x = 0 when
 // deadlock-api does not have the match or the hero is not in it. "mp" replies d = chunk k of the replay text (see
@@ -321,7 +322,16 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     'SELECT "b", "tm", SUM("nw") AS "nw", COUNT(*) AS "n" FROM (SELECT "entity_index" AS "e", MAX("m_iTeamNum") AS "tm", CAST(FLOOR("tick" / 320) AS BIGINT) AS "b", ROUND(AVG("m_PlayerDataGlobal__m_iGoldNetWorth")) AS "nw" FROM CCitadelPlayerController WHERE "m_PlayerDataGlobal__m_iGoldNetWorth" IS NOT NULL GROUP BY 1, 3) GROUP BY 1, 2'
   ];
 
-  var evs = {}; // match id (version 3: match id + ":3") -> { state: working|done|failed, stage, w, postedAt, text, text2, text3, queries, err, failedAt }
+  // Op ev version 4 (EV4, section ZN, see evZip): one more query, posted only for a request with "v": 4, so a version 1, 2
+  // or 3 request still posts the same eleven / sixteen queries and gets the same text as before.
+  var EV4_QUERIES = [
+    // 16 the zipline nodes (CCitadelZipLineNode, 334 entities in 151652821: 119 / 93 / 122 on lanes 1 / 4 / 6): one row per
+    // node at its first state and one per change of m_iTeamNum (2 Amber, 3 Sapphire, 0 / 4 nobody), with the lane and the
+    // world position (constant; the same cell * 512 + vec - 32768 as the pawns)
+    'SELECT "tick", "e", "tm", "ln", "x", "y", "z" FROM (SELECT "tick", "entity_index" AS "e", "m_iTeamNum" AS "tm", "m_iPrimaryLane" AS "ln", ROUND("CBodyComponent__m_cellX" * 512 + "CBodyComponent__m_vecX" - 32768) AS "x", ROUND("CBodyComponent__m_cellY" * 512 + "CBodyComponent__m_vecY" - 32768) AS "y", ROUND("CBodyComponent__m_cellZ" * 512 + "CBodyComponent__m_vecZ" - 32768) AS "z", LAG("m_iTeamNum") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "ptm" FROM CCitadelZipLineNode WHERE "m_iTeamNum" IS NOT NULL) WHERE "ptm" IS NULL OR "tm" <> "ptm"'
+  ];
+
+  var evs = {}; // match id (version 3: match id + ":3", version 4: + ":4") -> { state: working|done|failed, stage, w, postedAt, text, text2, text3, queries, err, failedAt }
 
   function evXhr(method, url, body, done) {
     var xhr = null;
@@ -347,11 +357,11 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     ev.failedAt = Date.now();
   }
 
-  function evStart(mid, v3) {
-    var key = v3 ? mid + ":3" : mid;
+  function evStart(mid, level) {
+    var key = level ? mid + ":" + level : mid;
     var ev = evs[key];
     if (ev && (ev.state !== "failed" || Date.now() - ev.failedAt < EV_RETRY_MS)) return ev;
-    ev = evs[key] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", text2: "", text3: "", queries: v3 ? EV_QUERIES.concat(EV3_QUERIES) : EV_QUERIES, err: "", failedAt: 0 };
+    ev = evs[key] = { state: "working", stage: "meta", w: -1, postedAt: 0, text: "", text2: "", text3: "", text4: "", queries: level === 4 ? EV_QUERIES.concat(EV3_QUERIES, EV4_QUERIES) : level === 3 ? EV_QUERIES.concat(EV3_QUERIES) : EV_QUERIES, err: "", failedAt: 0 };
     // loadMatch keeps a failed load for the page's lifetime: drop it so the retry asks deadlock-api again
     if (matches[mid] && matches[mid].state !== "done" && matches[mid].state !== "loading") delete matches[mid];
     loadMatch(mid, function (entry) {
@@ -427,6 +437,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         try {
           ev.text = evBuild(info, results); ev.text2 = evBuild(info, results, 2);
           if (ev.queries.length > EV_QUERIES.length) ev.text3 = evBuild(info, results, 3);
+          if (ev.queries.length > EV_QUERIES.length + EV3_QUERIES.length) ev.text4 = evBuild(info, results, 4);
         } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
         ev.state = "done";
         return;
@@ -620,8 +631,53 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     return records.join(",");
   }
 
+  // ZN: the zipline nodes' owners over time, "lane.node.x.y.z.T0.s0.T1.s1..." per node. lane = m_iPrimaryLane (1, 4, 6 on
+  // the standard map); node = the node's rank along its cable (0 .. n - 1: entity index order, which is the order along the
+  // cable: m_iNodeIndex 0, 1 .. is the cable's every other node, the entities between carry -1); x.y.z the world position
+  // (units); then the owner s from match decisecond T on (T = clock(tick), clamped to 0 for what holds when the match
+  // starts; the first pair is the state before the first change): s = 0 Amber (m_iTeamNum 2), 1 Sapphire (3), 2 nobody
+  // (m_iTeamNum 0, or 4 before the match starts). Only changes are listed (several in one decisecond: the last one).
+  // m_eCaptureState is 0 in every row of both matches checked and is not used.
+  function evZip(rows, clock) {
+    var nodes = {}, lanes = {}, laneIds = [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (typeof r.e !== "number" || typeof r.ln !== "number" || r.ln < 0 || typeof r.tm !== "number" || typeof r.tick !== "number") continue;
+      var nd = nodes[r.e];
+      if (!nd) {
+        nd = nodes[r.e] = { e: r.e, ln: r.ln, x: null, y: 0, z: 0, ch: [] };
+        if (!lanes[r.ln]) { lanes[r.ln] = []; laneIds.push(r.ln); }
+        lanes[r.ln].push(nd);
+      }
+      if (nd.x === null && typeof r.x === "number" && typeof r.y === "number" && typeof r.z === "number") { nd.x = Math.round(r.x); nd.y = Math.round(r.y); nd.z = Math.round(r.z); }
+      nd.ch.push([r.tick, r.tm === 2 ? 0 : r.tm === 3 ? 1 : 2, i]);
+    }
+    laneIds.sort(function (a, b) { return a - b; });
+    var records = [];
+    for (var li = 0; li < laneIds.length; li++) {
+      var list = lanes[laneIds[li]].sort(function (a, b) { return a.e - b.e; }), rank = 0;
+      for (var n = 0; n < list.length; n++) {
+        var node = list[n];
+        if (node.x === null) continue;
+        node.ch.sort(function (a, b) { return a[0] - b[0] || a[2] - b[2]; });
+        var tl = [];
+        for (var c = 0; c < node.ch.length; c++) {
+          var T = Math.max(0, clock(node.ch[c][0])), s = node.ch[c][1], at = tl.length - 1;
+          if (at >= 0 && tl[at][0] === T) { tl[at][1] = s; if (at > 0 && tl[at - 1][1] === s) tl.pop(); }
+          else if (at < 0 || tl[at][1] !== s) tl.push([T, s]);
+        }
+        var text = "";
+        for (var q = 0; q < tl.length; q++) text += "." + tl[q][0] + "." + tl[q][1];
+        records.push(laneIds[li] + "." + rank + "." + node.x + "." + node.y + "." + node.z + text);
+        rank++;
+      }
+    }
+    return records.join(",");
+  }
+
   // v2: EV2 (EV1's nine sections after the tag, then Z; needs the eleventh result); v2 = 3: EV3 (EV2's eleven parts, then RF,
-  // RP and NW; needs sixteen results); otherwise EV1, unchanged
+  // RP and NW; needs sixteen results); v2 = 4: EV4 (EV3's fourteen parts, then ZN; needs seventeen results); otherwise EV1,
+  // unchanged
   function evBuild(info, res, v2) {
     var K = evByTick(res[0]), B = evByTick(res[1]), J = evByTick(res[2]), O = evByTick(res[3]);
     var U = evByTick(res[4]), R = evByTick(res[5]), C = evByTick(res[6]), ctrl = res[7];
@@ -739,23 +795,24 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     }
     var parts = ["EV1", offset * 10 + "." + diffs.length + "." + Math.round(totalPaused / TICK_RATE), kills.join(","), bags.join(","),
       rejuv.join(","), bosses.join(","), urnText.join(","), dict.join(","), casts.join(","), ult.join(",")];
-    if (v2 === 2 || v2 === 3) { parts[0] = "EV2"; parts.push(evZ(res[10], pawnSlot, clock)); }
-    if (v2 === 3) {
+    if (v2 === 2 || v2 === 3 || v2 === 4) { parts[0] = "EV2"; parts.push(evZ(res[10], pawnSlot, clock)); }
+    if (v2 === 3 || v2 === 4) {
       parts[0] = "EV3";
       var rift = evRift(res, clock, curtime);
       parts.push(rift.rf, rift.rp, evNet(res[15], clock));
     }
+    if (v2 === 4) { parts[0] = "EV4"; parts.push(evZip(res[16], clock)); }
     return parts.join("|");
   }
 
   function evReply(id, mid, part, version) {
-    var ev = evStart(mid, version === 3);
+    var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
       reply({ i: id, o: "ev", ok: true, x: 0, s: ev.stage, w: ev.w, q: ev.postedAt ? Math.floor((Date.now() - ev.postedAt) / 1000) : -1 });
       return;
     }
-    var text = version === 3 ? ev.text3 : version === 2 ? ev.text2 : ev.text;
+    var text = version === 4 ? ev.text4 : version === 3 ? ev.text3 : version === 2 ? ev.text2 : ev.text;
     var total = Math.ceil(text.length / EV_CHUNK);
     if (part >= total) { reply({ i: id, o: "ev", ok: false, e: "no such chunk" }); return; }
     reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
@@ -843,7 +900,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var emid = String(request.m);
         var epart = request.k;
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
-        evReply(id, emid, epart, request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        // a request for a newer version than this page makes gets the newest it makes (EV4), not EV1
+        evReply(id, emid, epart, request.v >= 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "w") {
