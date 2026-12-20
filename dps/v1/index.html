@@ -38,7 +38,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 // asks for version 2, RP2 = RP1 + every purchase + the mid-boss kills), ev (the match's demo events, chunk k of n: m = match
 // id, k = chunk; the first request starts a deadlock-api demo job, see the "ev" block below; "v": 2 asks for EV2 = EV1 + the
 // hero heights, "v": 3 for EV3 = EV2 + the rifts (RF, RP) and each team's net worth (NW), see evRift and evNet, "v": 4 for
-// EV4 = EV3 + the zipline nodes' owners over time (ZN), see evZip).
+// EV4 = EV3 + the zipline nodes' owners over time (ZN), see evZip, "v": 5 for CD1 = the exact cooldown windows of the abilities
+// and active items, a second demo job, see the "ev version 5" block).
 // "it" and "mp" read deadlock-api's public match metadata (the only request this page sends anywhere, besides the demo
 // job of "ev"; nothing is stored). "it" replies v = [[item class name, bought s, sold s (0: kept)], ...] in purchase order, x = 0 when
 // deadlock-api does not have the match or the hero is not in it. "mp" replies d = chunk k of the replay text (see
@@ -462,7 +463,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
           if (ev.level === 4) results = evUnmerge(results);
           ev.text = evBuild(info, results); ev.text2 = evBuild(info, results, 2);
           if (ev.level >= 3) ev.text3 = evBuild(info, results, 3);
-          if (ev.level === 4) ev.text4 = evBuild(info, results, 4);
+          if (ev.level === 4) ev.text4 = evBuild(info, results, 4, ev.ctx = {});
         } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
         ev.state = "done";
         return;
@@ -703,7 +704,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   // v2: EV2 (EV1's nine sections after the tag, then Z; needs the eleventh result); v2 = 3: EV3 (EV2's eleven parts, then RF,
   // RP and NW; needs sixteen results); v2 = 4: EV4 (EV3's fourteen parts, then ZN; needs seventeen results); otherwise EV1,
   // unchanged
-  function evBuild(info, res, v2) {
+  function evBuild(info, res, v2, ctx) {
     var K = evByTick(res[0]), B = evByTick(res[1]), J = evByTick(res[2]), O = evByTick(res[3]);
     var U = evByTick(res[4]), R = evByTick(res[5]), C = evByTick(res[6]), ctrl = res[7];
     var L = evByTick(res[8]), rules = evByTick(res[9]);
@@ -742,6 +743,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var offset = Math.floor(median); // whole seconds: the metadata seconds are floored
     var clock = function (tick) { return Math.floor(((tick - evPaused(rules, tick)) / TICK_RATE - offset) * 10 + 1e-6); };
     var curtime = function (tick, value) { return Math.floor((value - evGameStart(rules, tick) - offset) * 10 + 1e-6); };
+    if (ctx) { ctx.info = info; ctx.curtime = curtime; ctx.slotOf = slotOf; } // kept for the version 5 job (cdBuild)
     var totalPaused = rules.length ? evPaused(rules, rules[rules.length - 1].tick) : 0;
 
     var kills = [];
@@ -830,7 +832,246 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     return parts.join("|");
   }
 
+  // CD-MAP: generated from vdata + the demos' create rows (id -> entity class); see .tmp/re/cooldowns/cdw/build_map.py
+  var CD_CLASSES = ["CAbility_Drifter_BloodBlast","CAbility_Drifter_Darkness","CAbility_Drifter_ShadowMark","CAbility_Fencer_Lunge","CAbility_Fencer_Ultimate","CAbility_Mirage_SandPhantom","CAbility_Mirage_Tornado","CAbility_Synth_Affliction","CAbility_Synth_Barrage","CAbility_Synth_PlasmaFlux","CAbility_Synth_Pulse","CCitadel_Ability_Afterburn","CCitadel_Ability_Artist_BambooGrove","CCitadel_Ability_Artist_RollingProjectile","CCitadel_Ability_Artist_Tether","CCitadel_Ability_Baba_BenchRun","CCitadel_Ability_Baba_BubblingBrew","CCitadel_Ability_Baba_HexingBrew","CCitadel_Ability_Baba_Ultimate2","CCitadel_Ability_Bebop_LaserBeam","CCitadel_Ability_BloodBomb","CCitadel_Ability_Bookworm_AOEMagic","CCitadel_Ability_Bookworm_DragonFire","CCitadel_Ability_Bookworm_KnightBarrier","CCitadel_Ability_Bookworm_KnightCharge","CCitadel_Ability_Bounce_Pad","CCitadel_Ability_Bull_Charge","CCitadel_Ability_Bull_Heal","CCitadel_Ability_Bull_Leap","CCitadel_Ability_BulletFlurry","CCitadel_Ability_Burrow","CCitadel_Ability_CardToss","CCitadel_Ability_ChargedShot","CCitadel_Ability_Chessmaster_ForkPiece","CCitadel_Ability_Chessmaster_KnightBuff","CCitadel_Ability_Chessmaster_Queen","CCitadel_Ability_Chessmaster_ThrowBishop","CCitadel_Ability_ChronoSwap","CCitadel_Ability_Chrono_KineticCarbine","CCitadel_Ability_Chrono_PulseGrenade","CCitadel_Ability_Chrono_TimeWall","CCitadel_Ability_Crackshot","CCitadel_Ability_CrowdControl","CCitadel_Ability_Deadpack_ChargeBlast","CCitadel_Ability_Deadpack_Flamethrower","CCitadel_Ability_Deadpack_Rocketeer","CCitadel_Ability_Deadpack_Ultimate","CCitadel_Ability_Doorman_Bomb","CCitadel_Ability_Doorman_Cart","CCitadel_Ability_Doorman_Doorway","CCitadel_Ability_Doorman_Hotel","CCitadel_Ability_Drifter_Hunger","CCitadel_Ability_ExplosiveBarrel","CCitadel_Ability_Familiar_Ability01","CCitadel_Ability_Familiar_Ability02","CCitadel_Ability_Familiar_Attach","CCitadel_Ability_Familiar_HelpingHands","CCitadel_Ability_Fencer_Riposte","CCitadel_Ability_Fencer_ThrowBlade","CCitadel_Ability_FireBomb","CCitadel_Ability_FissureWall","CCitadel_Ability_FlameDash","CCitadel_Ability_FlyingStrike","CCitadel_Ability_Frank_PainAura","CCitadel_Ability_Frank_Revive","CCitadel_Ability_Frank_SelfZap","CCitadel_Ability_Frank_ShockTarget2","CCitadel_Ability_Ghost_BloodShards","CCitadel_Ability_GooBowlingBall","CCitadel_Ability_GooGrenade","CCitadel_Ability_Gravity_Lasso","CCitadel_Ability_GuidedArrow","CCitadel_Ability_Haze_StackingDamage","CCitadel_Ability_HealingSlash","CCitadel_Ability_HealthSwap","CCitadel_Ability_HighAlert","CCitadel_Ability_Hook","CCitadel_Ability_HornetLeap","CCitadel_Ability_HornetSting","CCitadel_Ability_Hornet_Chain","CCitadel_Ability_Hornet_Snipe","CCitadel_Ability_IceBeam","CCitadel_Ability_IceDome","CCitadel_Ability_IceGrenade","CCitadel_Ability_IcePath","CCitadel_Ability_ImmobilizeTrap","CCitadel_Ability_IncendiaryProjectile","CCitadel_Ability_InfinitySlash","CCitadel_Ability_Intimidate","CCitadel_Ability_Lash","CCitadel_Ability_LashDownStrike","CCitadel_Ability_Lash_Flog","CCitadel_Ability_Lash_Ultimate","CCitadel_Ability_LifeDrain","CCitadel_Ability_LightningBall","CCitadel_Ability_LockDown","CCitadel_Ability_Magician_AnimalHexArea","CCitadel_Ability_Magician_CopyUlt","CCitadel_Ability_Magician_MagicBolt","CCitadel_Ability_Mirage_FireBeetles","CCitadel_Ability_Mirage_Teleport","CCitadel_Ability_MobileResupply","CCitadel_Ability_NanoDash","CCitadel_Ability_Nano_CatForm","CCitadel_Ability_Nano_ClusterGrenade","CCitadel_Ability_Necro_Fear","CCitadel_Ability_Necro_GraveStone","CCitadel_Ability_Necro_HauntingSkull","CCitadel_Ability_Necro_ZombieWall","CCitadel_Ability_Nikuman","CCitadel_Ability_Nurse_AdrenalineRush","CCitadel_Ability_Nurse_Fear","CCitadel_Ability_Nurse_HealingNeedles","CCitadel_Ability_Nurse_LeechTherapy","CCitadel_Ability_PassiveBeefy","CCitadel_Ability_PowerJump","CCitadel_Ability_PowerSlash","CCitadel_Ability_PowerSurge","CCitadel_Ability_Priest_BearTrap","CCitadel_Ability_Priest_Flashbang","CCitadel_Ability_Priest_Knockback","CCitadel_Ability_Priest_WeaponSwap","CCitadel_Ability_ProjectMind","CCitadel_Ability_PsychicLift","CCitadel_Ability_PunkGoat_Blasted","CCitadel_Ability_PunkGoat_GoatFlip","CCitadel_Ability_PunkGoat_Tether","CCitadel_Ability_PunkGoat_Ult","CCitadel_Ability_RatArmor","CCitadel_Ability_RatKing_RatNibble","CCitadel_Ability_Ratking_ScrapGrenade","CCitadel_Ability_Ratking_StandardBearer","CCitadel_Ability_RestorativeGoo","CCitadel_Ability_RiotProtocol","CCitadel_Ability_RocketBarrage","CCitadel_Ability_SelfVacuum","CCitadel_Ability_ShadowPulse","CCitadel_Ability_ShieldedSentry","CCitadel_Ability_ShivDagger","CCitadel_Ability_ShivDash","CCitadel_Ability_Shiv_Defer_Damage","CCitadel_Ability_Shiv_KillingBlow","CCitadel_Ability_SleepDagger","CCitadel_Ability_SmokeBomb","CCitadel_Ability_SnakeDash","CCitadel_Ability_StaticCharge","CCitadel_Ability_StickyBomb","CCitadel_Ability_Stomp","CCitadel_Ability_StormCloud","CCitadel_Ability_TangoTether","CCitadel_Ability_Tengu_AirLift","CCitadel_Ability_Tengu_StoneForm","CCitadel_Ability_Tengu_Urn","CCitadel_Ability_ThrowSand","CCitadel_Ability_TurretClone","CCitadel_Ability_UltCombo","CCitadel_Ability_Unicorn_DazzlingOrb","CCitadel_Ability_Unicorn_LuminousStrike","CCitadel_Ability_Unicorn_PrismaticGuard","CCitadel_Ability_Unicorn_RadiantBlast","CCitadel_Ability_Uppercut","CCitadel_Ability_VampireBat_BatBlink","CCitadel_Ability_VampireBat_BatSwarm","CCitadel_Ability_VampireBat_LoveBites","CCitadel_Ability_VampireBat_StealLife","CCitadel_Ability_ViperVenom","CCitadel_Ability_Viper_DebuffDagger","CCitadel_Ability_Viper_PetrifyBola","CCitadel_Ability_Viscous_Telepunch","CCitadel_Ability_VoidSphere","CCitadel_Ability_Werewolf_KickFlip","CCitadel_Ability_Werewolf_NetShot","CCitadel_Ability_Wraith_RapidFire","CCitadel_ArmorUpgrade_ActiveBulletShield","CCitadel_ArmorUpgrade_AutoCleanse","CCitadel_ArmorUpgrade_CloakingDevice","CCitadel_ArmorUpgrade_CloakingDeviceActive","CCitadel_ArmorUpgrade_Colossus","CCitadel_ArmorUpgrade_DebuffReducer","CCitadel_ArmorUpgrade_DoubleJump","CCitadel_ArmorUpgrade_Grit","CCitadel_ArmorUpgrade_MetalSkin","CCitadel_ArmorUpgrade_PersonalRejuvenator","CCitadel_ArmorUpgrade_ReturnFire","CCitadel_ArmorUpgrade_Shrink_Ray","CCitadel_ArmorUpgrade_SlowImmunity","CCitadel_ArmorUpgrade_SpellShield","CCitadel_ArmorUpgrade_SpiritBubble","CCitadel_ArmorUpgrade_Stimpak","CCitadel_ArmorUpgrade_VexBarrier","CCitadel_ArmorUpgrade_WeaponShielding","CCitadel_Item_AOERoot","CCitadel_Item_AOE_Tech_Shield","CCitadel_Item_ActiveReload","CCitadel_Item_ArcticBlast","CCitadel_Item_BaseProjectileAOEModifier","CCitadel_Item_Bubble","CCitadel_Item_Camouflage","CCitadel_Item_CelestialGuidance","CCitadel_Item_CheatDeath","CCitadel_Item_ColdFront","CCitadel_Item_Containment","CCitadel_Item_DPS_Aura","CCitadel_Item_Disarm","CCitadel_Item_DivineBarrier","CCitadel_Item_DivinersKevlar","CCitadel_Item_Empty","CCitadel_Item_FocusLens","CCitadel_Item_GuardianWard","CCitadel_Item_ModDisruptor","CCitadel_Item_NullificationAura","CCitadel_Item_PhantomStrike","CCitadel_Item_PowerShard","CCitadel_Item_PrismBlast","CCitadel_Item_Refresher","CCitadel_Item_RescueBeam","CCitadel_Item_SelfBuffModifier","CCitadel_Item_ShadowStep","CCitadel_Item_SingleTargetStun","CCitadel_Item_SpiritSap","CCitadel_Item_Stasis_Bomb","CCitadel_Item_TechDamagePulse","CCitadel_Item_TrackingProjectileApplyModifier","CCitadel_Item_WarpStone","CCitadel_TechUpgrade_Infuser","CCitadel_Upgrade_AerialAssault","CCitadel_Upgrade_MagicCarpet","CCitadel_UtilityUpgrade_AOESmokeBomb","CCitadel_UtilityUpgrade_HealthNova","CCitadel_UtilityUpgrade_RocketBooster","CCitadel_UtilityUpgrade_RocketBoots","CCitadel_WeaponUpgrade_BurstFire","CCitadel_WeaponUpgrade_CultistSacrifice","CCitadel_WeaponUpgrade_ExpressShot","CCitadel_WeaponUpgrade_FuryTrance","CCitadel_WeaponUpgrade_InfiniteMagazine","CCitadel_WeaponUpgrade_RechargingBullets","CCitadel_WeaponUpgrade_SplitShot","CCitadel_WeaponUpgrade_SurgingPower","CCitadel_Werewolf_Transformation","CCitadel_Werewolf_UnloadGun2","CItemCapacitor","CItemHauntingScream","CItemMysticReverb","CItemSilenceGlyph","CItem_FleetfootBoots","CItem_GreaterWitheringWhip","CItem_ResonantHealing","CItem_RestorativeLocket","CItem_WitheringWhip"];
+  var CD_HEROES = {"1":[491391007,3516947824,1593133799,1142270357],"2":[1065103387,1074714947,539192269,2061574352],"3":[537527508,1796564033,2048438176,775377419],"4":[715325746,218284420,3230530872,1307289689],"6":[4072270083,2824119765,715762406,509856396],"7":[1999680326,4147641675,1842576017,2981692841],"8":[3133377790,2142734020,1725685134,3503044146],"10":[58655583,1366719170,1128670012,2917891787],"11":[3760705623,2031714424,492030745,249410288],"12":[18921423,1963397252,2351041382,3826390464],"13":[2948410412,2414191464,1080948381,731943444],"14":[1235098866,2240607294,4179229681,3190606822],"15":[3089858203,2521902222,1928108461,3832675871],"16":[4131517918,1426567660,1009029159,2054144742],"17":[548943648,3452399392,512733154,3242902780],"18":[1454278799,2406758797,1914797280,1917840730],"19":[2460791803,1458044103,1537272748,1835738020],"20":[4111222521,1531378655,3642273386,1247583368],"25":[2656490109,2751689917,1656913918,2702908623],"27":[3255651252,2566573207,2366960452,3319782965],"31":[3561817145,2670099061,519124136,397010810],"35":[3247040238,3788152387,1020817390,4206531918],"46":[1087935946,451176394,2046089634,1254152082],"50":[938149308,1976701714,3747867012,2954330093],"52":[3733594387,1336069669,2221949202,2604653402],"55":[3433393074,1420202211,983726794,3440874880],"58":[645773760,3428732129,1469918191,1594727071],"60":[3156905386,12456023,2142213586,191022746],"63":[193508101,2398133749,1233782561,3379486147],"64":[3120550633,1264175662,1033019133,1168182161],"65":[911307831,1764146857,11154161,2918874166],"66":[2043074967,3727084744,1472593493,3493884851],"67":[604448162,3553292912,3054993162,1841901343],"69":[103496908,109766091,1719512318,1703045691],"72":[1841661392,1792773251,3296031213,3762861984],"76":[3214055642,2001589780,629925354,4110547059],"77":[725153709,2006773718,147493976,494112189],"78":[2603013853,1904698842,374042410,1026127931],"79":[3692321247,1568845221,536278136,2396527575],"80":[1385849824,2717130900,3983754897,515791019],"81":[3443575800,1950738949,1011349580,2590796390],"84":[3002308408,3681399397,690412829,1627989937],"85":[4011110259,4180486641,2424652896,1389230689],"86":[836615329,3389503777,3612874202,2516700978],"87":[267712790,3621314027,683490631,3427093887],"88":[1282689113,3122124161,2003165630,299875845]};
+  var CD_IDS = "6n2lt.3a,7ez4n.4a,b9jv3.2b,fhbe2.5q,yx6xr.13,12fjmu.5q,1e7aum.5q,1moyfy.5q,1pmaq4.1b,1tco23.1d,1ust1q.57,2ftb2w.3,35qa3e.2p,377jt1.4k,3lylc4.2l,3t42ex.5q,44hq7k.3r,4fe0ie.35,4htn3m.69,4yjdol.i,57unvm.5q,5m3g86.5q,66p0yy.18,6bergx.5d,6dnuru.64,6jot2n.5q,6jqgro.65,6kdbi2.2k,7ovi7z.5q,7su9h7.5q,7ydyzx.5t,81hebw.5q,84k7q7.2e,84xxcp.31,866jel.4,8fjzpo.s,8h9nfm.2d,8j36wb.6n,8l2mqw.2j,8vaauw.1k,8w12vo.27,8x0rf1.39,92trmo.w,9x8t3c.6d,9zvf6q.m,a1ke6c.5q,a8tp7r.6s,af1hii.2x,afl2z7.5w,aoh680.4m,b7iakx.5y,baxkqv.34,bf1xy5.3k,bf2xjj.6h,bqfwuy.6g,bqz42n.6p,btvwvm.k,bu59t2.36,bzqk6l.1m,c3s36c.t,ctn11n.28,cu3hvd.5c,d2n3dd.4z,d8ayd5.5q,dbbnco.5a,e6mudg.5s,ebki8m.5q,f2khmf.3b,fi0d43.6b,fijsn0.8,fqpsp6.4u,goqzvr.2v,gq4qbw.4d,gvrnqm.4o,gyxhdn.1a,h316nx.1f,hgivr1.6m,hm4v17.2m,hruvcz.41,hvkh3x.20,inzbcs.12,iqasdg.5x,iw2tg5.1n,j1yqu2.5b,jbi74h.1,jujyod.56,k5ygy4.63,kek8pt.4j,kfcgdu.1g,kms1hk.46,kps5dr.5q,kqnj4o.62,kwno6m.2,l7oh95.g,ldt1fn.5q,lmbr6h.22,ltoo2b.4t,m3glyd.6,mlpj9e.14,mooubd.5v,msza55.51,mx3kkg.6o,mz419d.z,nazufg.6i,ndvh9p.5q,nlcang.2u,nlz2za.5q,nrx2bd.5q,o1u8pb.2g,o42y13.3v,ob5g4v.40,ocqset.1r,pbqrbz.45,pf938s.3w,prx1bv.5q,py1spx.1j,qcidwn.b,qdgja7.4n,qx9h2p.3n,r57wk0.5q,r75ldj.59,reheym.2n,rhp3m2.5o,rnzx44.50,s5y6gr.1e,sa4xwg.58,sast6i.55,sfr472.1c,sjff66.1o,t5orxx.6k,t6bsfd.3c,tndcoz.3h,tpmloh.25,tq20qa.68,tqvo3y.4w,tuepnp.5z,tzugme.5l,ucy8is.3x,ugh70w.3j,ugmc67.o,uh0sr5.4s,vi0b16.19,vo0r1c.49,vptzdm.4b,vvy20d.24,vytlgu.5f,w9f3t1.4e,wcghbv.5q,wgkcbu.5h,wgyf0k.2c,wooxbo.5k,wovksy.9,x1s3qt.5q,x2k37q.v,x3p0k4.30,x4mshq.h,x6s4ie.1l,x8pvud.5q,xlmovs.4p,xse6qf.1u,xvl50g.26,xyy8j5.5q,xyzg86.3s,y2asji.6w,y3eoy8.44,y3l7tj.6u,y7dsab.5q,yv6dqu.5m,z2tcb9.5q,zff2ky.2o,zfq85g.2t,zfvi9o.5r,10qw2z6.5,111zzni.p,12iy9m1.52,12k5k1o.5q,12vqz52.29,13586dg.21,13mtwif.1h,13nsbud.4h,13sx6z1.u,13tj3yn.4x,13xci20.3z,13zcvf5.66,143kq5c.x,14p3b3v.3u,15mdmwi.c,15ph47i.42,15w8ect.5g,16c62t5.4v,16g2kk7.1q,16uhrae.4c,171rmcd.17,172qrfe.2s,17acqac.66,17r58fx.5n,17xlsvx.16,185phmd.2h,18p8pn3.3p,18xpjmc.4q,19askmm.6f,19ia9j1.23,1abf7ql.6a,1an0vk4.5p,1apeor9.q,1c98jpn.11,1c9tlpy.3d,1cbpren.6x,1cqod60.6v,1creo18.3y,1cuxjot.7,1cw2u9p.6c,1db80x5.3f,1ddh8sp.5q,1dnhvzs.3m,1e2xkjv.5q,1eiv3t6.l,1f3mduj.4g,1flw8a1.0,1fmtyf5.f,1ftent9.5q,1ftj5ry.3t,1g0g0jx.66,1g7jfsa.2q,1grlrza.1y,1grserz.5q,1h5kd7e.2z,1hfdhko.1v,1hmqnss.1z,1hp7ca6.1x,1hubwl0.38,1i2vhg7.67,1iiddyl.3g,1iwigxh.2f,1jclimu.6j,1jit4ls.60,1jl3i4l.53,1jlja3q.5j,1jw2477.4i,1k20tup.d,1ka3xiy.6t,1koeikf.33,1kpdmn5.4l,1ky7s3c.4f,1l3gwf4.37,1l5zwcx.61,1lqlbms.5q,1ls62sz.1s,1lxme5u.3q,1m5web4.1p,1m9sfax.5q,1mrjecw.n,1mwm3p5.2i,1n0fa71.5q,1n2ot8b.5q,1n5xui6.6r,1nr0fkq.e,1nw1bsb.32,1o8ik4q.47,1obodzy.6l,1ovt5yd.3l,1p2b9b3.1i,1pn0czs.1t,1po8dqg.5i,1pppwqg.4y,1pqvvv7.2r,1pzdsp0.a,1q70z13.43,1q8b6w0.3i,1qnd937.3o,1r1xkt1.5e,1ra4ts0.2a,1rcsbr1.6e,1rdvjmn.j,1rvun6o.5q,1stfyri.5q,1sy26oc.6q,1tblcj0.5u,1tvtoy9.4r,1u7avds.5q,1uc40hf.10,1uzmh2p.5q,1v1lwnv.5q,1vcivpf.r,1vzbaer.2y,1vzprll.48,1w5vur0.54,1wbsrmm.2w,1wlecsr.3e,1x47e9d.15,1x4yc4x.y,1xkgksu.1w";
+
+  // ---- op "ev" version 5 (CD1): the exact cooldown windows of the players' abilities and active items ----
+  // A request with "v": 5 needs the EV4 work of the match (the clock, the pawn -> slot map; evs[mid + ":4"], reused when it is
+  // done, started otherwise) and then posts a SECOND deadlock-api job of at most EV_MAX_QUERIES queries: the change rows of the
+  // cooldown tables (m_flCooldownStart / End, the charge recharge window) of the abilities and items the match's players
+  // have. Which tables: CD_HEROES (hero id -> its four signature ability ids) and the players' item ids (metadata; they hold the
+  // upgraded abilities too) through CD_IDS (id -> entity class, built offline from the demos' create rows, see
+  // CD-MAP below); the generic class CCitadel_Item_Empty serves most items. An id that is not in CD_IDS gets no windows.
+  // The query keeps, per entity, the rows where a cooldown value changed, and flags (f = 1) the rows that start a new cooldown
+  // (start >= the previous end): the engine rewrites start / end several times inside one cooldown (cooldown reduction
+  // items, rescaling), so a window = the first start of a flagged row .. the last end before the next flagged row.
+  // Reply text "CD1|" + records "slot.kind.id.d0.l0.d1.l1..." (comma separated; kind 0..2 ability slots 1..3, 3 the ultimate,
+  // 9 an active item, 4..7 the recharge windows of the charge ability in slot kind - 4, 13 an item's recharge windows; id =
+  // decimal murmur2 id; d = start minus the previous end (the first: minus 0), l = end minus start, base 36, match
+  // deciseconds like EV). "CD1|" alone when the demo has no row for those tables.
+  var CD_PER_QUERY = 48; // tables in one query (one query over 66 tables ran in deadlock-api; 561 do not: out of memory)
+  var CD_CLASS_OF = null;
+  function cdClassOf(id) {
+    if (!CD_CLASS_OF) {
+      CD_CLASS_OF = {};
+      var pairs = CD_IDS.split(",");
+      for (var i = 0; i < pairs.length; i++) {
+        var pair = pairs[i].split(".");
+        CD_CLASS_OF[parseInt(pair[0], 36)] = CD_CLASSES[parseInt(pair[1], 36)];
+      }
+    }
+    return CD_CLASS_OF[id] || "";
+  }
+
+  // the ids a player has: the hero's four abilities and every item (and ability) id of the metadata
+  function cdPlayerIds(player) {
+    var ids = {}, heroAbilities = CD_HEROES[player.hero_id] || [];
+    for (var a = 0; a < heroAbilities.length; a++) ids[heroAbilities[a]] = 1;
+    var items = Array.isArray(player.items) ? player.items : [];
+    for (var i = 0; i < items.length; i++) if (items[i] && typeof items[i].item_id === "number") ids[items[i].item_id] = 1;
+    return ids;
+  }
+
+  function cdTables(info) {
+    var seen = {}, tables = [];
+    for (var p = 0; p < info.players.length; p++) {
+      var ids = cdPlayerIds(info.players[p]);
+      for (var id in ids) {
+        var name = cdClassOf(Number(id));
+        if (name && !seen[name]) { seen[name] = 1; tables.push(name); }
+      }
+    }
+    return tables.sort(); // a stable text: deadlock-api caches identical jobs
+  }
+
+  // one query over some tables; table names unquoted like EV_QUERIES, columns quoted
+  function cdQuery(tables) {
+    var w = 'PARTITION BY "c","e" ORDER BY "tick"';
+    var branches = [];
+    for (var t = 0; t < tables.length; t++) {
+      branches.push("SELECT '" + tables[t] + '\' AS "c","tick","entity_index" AS "e","m_hOwnerEntity" AS "o","m_nSubclassID" AS "u",' +
+        '"m_flCooldownStart" AS "s","m_flCooldownEnd" AS "x","m_iRemainingCharges" AS "n","m_flChargeRechargeStart" AS "rs",' +
+        '"m_flChargeRechargeEnd" AS "rx" FROM ' + tables[t] + " WHERE \"delta_type\" <> 'delete'");
+    }
+    var l1 = 'SELECT *, LAG("s") OVER (' + w + ') AS "ps", LAG("x") OVER (' + w + ') AS "px", LAG("n") OVER (' + w + ') AS "pn", ' +
+      'LAG("rs") OVER (' + w + ') AS "prs", LAG("rx") OVER (' + w + ') AS "prx" FROM (' + branches.join(" UNION ALL ") + ")";
+    var l2 = 'SELECT *, CASE WHEN "px" IS NULL OR "s" >= "px" - 0.01 THEN 1 ELSE 0 END AS "f" FROM (' + l1 + ') WHERE "s" IS DISTINCT FROM "ps" ' +
+      'OR "x" IS DISTINCT FROM "px" OR "n" IS DISTINCT FROM "pn" OR "rs" IS DISTINCT FROM "prs" OR "rx" IS DISTINCT FROM "prx"';
+    var l3 = 'SELECT *, LEAD("f") OVER (' + w + ') AS "nf" FROM (' + l2 + ")";
+    return 'SELECT "c","tick","e","o","u","s","x","rs","rx","f" FROM (' + l3 + ') WHERE ("x" > 0 OR "rx" > 0) AND ("f" = 1 OR "nf" = 1 ' +
+      'OR "nf" IS NULL OR "n" IS DISTINCT FROM "pn" OR "rx" IS DISTINCT FROM "prx")';
+  }
+
+  function cdQueries(tables) {
+    var queries = [];
+    for (var i = 0; i < tables.length; i += CD_PER_QUERY) queries.push(cdQuery(tables.slice(i, i + CD_PER_QUERY)));
+    return queries;
+  }
+
+  // m_nSubclassID: eight hex digits little endian (+ padding)
+  function cdId(hex) {
+    return typeof hex === "string" && hex.length >= 8 ? parseInt(hex.slice(6, 8) + hex.slice(4, 6) + hex.slice(2, 4) + hex.slice(0, 2), 16) : -1;
+  }
+
+  // the job's rows -> CD text; ctx = the EV4 build's { info, curtime, slotOf }
+  function cdBuild(ctx, results) {
+    var slotHero = {}, owned = {};
+    for (var p = 0; p < ctx.info.players.length; p++) {
+      slotHero[ctx.info.players[p].player_slot] = CD_HEROES[ctx.info.players[p].hero_id] || [];
+      owned[ctx.info.players[p].player_slot] = cdPlayerIds(ctx.info.players[p]);
+    }
+    var groups = {}, order = [];
+    for (var r = 0; r < results.length; r++) {
+      for (var i = 0; i < results[r].length; i++) {
+        var row = results[r][i], key = row.c + "|" + row.e;
+        if (!groups[key]) { groups[key] = []; order.push(key); }
+        groups[key].push(row);
+      }
+    }
+    var wins = {}; // "slot.kind.id" -> [[start, end], ...]
+    for (var g = 0; g < order.length; g++) {
+      var rows = groups[order[g]].slice().sort(function (a, b) { return a.tick - b.tick; });
+      var slot = 0, id = -1, cool = [], charge = [], cur = null, rcur = null, lastS = null, lastX = null;
+      for (var q = 0; q < rows.length; q++) {
+        var rw = rows[q];
+        if (!slot) slot = ctx.slotOf(rw.o);
+        if (id < 0) id = cdId(rw.u);
+        if (rw.x > 0) {
+          var a = ctx.curtime(rw.tick, rw.s), b = ctx.curtime(rw.tick, rw.x);
+          if (rw.f === 1 || !cur) { cur = [a, b]; cool.push(cur); } else cur[1] = b;
+        }
+        if (rw.rx > 0 && (rw.rs !== lastS || rw.rx !== lastX)) {
+          var ra = ctx.curtime(rw.tick, rw.rs), rb = ctx.curtime(rw.tick, rw.rx);
+          if (!rcur || rw.rs >= lastX - 0.01) { rcur = [ra, rb]; charge.push(rcur); } else rcur[1] = rb;
+          lastS = rw.rs;
+          lastX = rw.rx;
+        }
+      }
+      if (!slot || id < 0 || !owned[slot] || !owned[slot][id]) continue;
+      var kind = slotHero[slot].indexOf(id);
+      var kinds = kind >= 0 ? [kind, 4 + kind] : [9, 13];
+      var lists = [cool, charge];
+      for (var k = 0; k < 2; k++) {
+        if (!lists[k].length) continue;
+        var rec = slot + "." + kinds[k] + "." + id;
+        if (!wins[rec]) wins[rec] = [];
+        wins[rec] = wins[rec].concat(lists[k]);
+      }
+    }
+    var recs = Object.keys(wins).sort(function (x, y) {
+      var xs = x.split("."), ys = y.split(".");
+      return xs[0] - ys[0] || xs[1] - ys[1] || xs[2] - ys[2];
+    });
+    var out = [];
+    for (var n = 0; n < recs.length; n++) {
+      var list = wins[recs[n]].slice().sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; });
+      var text = recs[n], end = 0, any = false;
+      for (var w = 0; w < list.length; w++) {
+        var from = Math.max(list[w][0], end), to = list[w][1];
+        if (to <= from) continue;
+        text += "." + (from - end).toString(36) + "." + (to - from).toString(36);
+        end = to;
+        any = true;
+      }
+      if (any) out.push(text);
+    }
+    return "CD1|" + out.join(",");
+  }
+
+  function cdFail(cd, code) { evFail(cd, code); }
+
+  function cdStart(cd, ev4) {
+    var tables = cdTables(ev4.ctx.info);
+    if (!tables.length) { cd.text = "CD1|"; cd.state = "done"; return; }
+    cd.queries = cdQueries(tables);
+    if (cd.queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
+    var body = JSON.stringify({ match_id: Number(cd.mid), queries: cd.queries, format: "ndjson" });
+    evXhr("POST", DEMO_API, body, function (status, text) {
+      if (status === 404) { cdFail(cd, "nodemo"); return; }
+      if (status === 429) { cdFail(cd, "rate"); return; }
+      var job = null;
+      try { job = JSON.parse(text); } catch (error) { job = null; }
+      if (status !== 200 && status !== 202) { cdFail(cd, status ? "post http " + status : "post " + text); return; }
+      if (!job || typeof job.job_id !== "string" || !/^[0-9a-zA-Z_-]{1,80}$/.test(job.job_id)) { cdFail(cd, "post bad reply"); return; }
+      cd.postedAt = Date.now();
+      cd.stage = "cdqueued";
+      cdPoll(cd, ev4, job.job_id);
+    });
+  }
+
+  function cdPoll(cd, ev4, jobId) {
+    evXhr("GET", DEMO_API + "/" + jobId, null, function (status, text) {
+      if (status === 429) { cdFail(cd, "rate"); return; }
+      var job = null;
+      try { job = JSON.parse(text); } catch (error) { job = null; }
+      if (status === 404) { cdFail(cd, "nodemo"); return; }
+      if (status !== 200 || !job) { cdFail(cd, status ? "poll http " + status : "poll " + text); return; }
+      cd.w = typeof job.estimated_wait_seconds === "number" ? job.estimated_wait_seconds : -1;
+      if (job.status === "failed") {
+        var why = String(job.error || "job failed");
+        cdFail(cd, /no demo|not found|not available/i.test(why) ? "nodemo" : why);
+        return;
+      }
+      if (job.status === "done") {
+        if (!Array.isArray(job.result_urls) || job.result_urls.length !== cd.queries.length) { cdFail(cd, "bad result list"); return; }
+        cd.stage = "cdfetch";
+        cdFetch(cd, ev4, job.result_urls);
+        return;
+      }
+      if (Date.now() - cd.postedAt > EV_MAX_MS) { cdFail(cd, "timeout"); return; }
+      cd.stage = job.status === "running" ? "cdrunning" : "cdqueued";
+      setTimeout(function () { cdPoll(cd, ev4, jobId); }, EV_POLL_MS);
+    });
+  }
+
+  function cdFetch(cd, ev4, urls) {
+    var results = [];
+    var next = function (i) {
+      if (cd.state !== "working") return;
+      if (i >= urls.length) {
+        cd.stage = "cdbuild";
+        try { cd.text = cdBuild(ev4.ctx, results); } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
+        cd.state = "done";
+        return;
+      }
+      fetch(urls[i]).then(function (response) {
+        if (!response.ok) throw new Error("download http " + response.status);
+        return response.arrayBuffer();
+      }).then(function (buffer) {
+        results.push(evRows(fzstd.decompress(new Uint8Array(buffer))));
+        next(i + 1);
+      }).then(null, function (error) {
+        cdFail(cd, error && error.message ? error.message : "download");
+      });
+    };
+    next(0);
+  }
+
+  function evCdReply(id, mid, part) {
+    var ev4 = evStart(mid, 4); // the EV4 job of the match: reused when done (same page), (re)started otherwise
+    var cd = null;
+    if (ev4.state === "done") {
+      cd = evs[mid + ":5"];
+      if (!cd || cd.ev4 !== ev4 || (cd.state === "failed" && Date.now() - cd.failedAt >= EV_RETRY_MS)) {
+        cd = evs[mid + ":5"] = { state: "working", stage: "cdpost", w: -1, postedAt: 0, text: "", queries: [], err: "", failedAt: 0, ev4: ev4, mid: mid };
+        cdStart(cd, ev4);
+      }
+    }
+    var src = cd || ev4;
+    if (src.state === "failed") { reply({ i: id, o: "ev", ok: false, e: src.err }); return; }
+    if (src.state === "working") {
+      reply({ i: id, o: "ev", ok: true, x: 0, s: src.stage, w: src.w, q: src.postedAt ? Math.floor((Date.now() - src.postedAt) / 1000) : -1 });
+      return;
+    }
+    var total = Math.ceil(cd.text.length / EV_CHUNK);
+    if (part >= total) { reply({ i: id, o: "ev", ok: false, e: "no such chunk" }); return; }
+    reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: cd.text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
+  }
+
   function evReply(id, mid, part, version) {
+    if (version === 5) { evCdReply(id, mid, part); return; }
     var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
@@ -870,7 +1111,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd" });
         return;
       }
       if (request.o === "r") {
@@ -925,8 +1166,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var emid = String(request.m);
         var epart = request.k;
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
-        // a request for a newer version than this page makes gets the newest it makes (EV4), not EV1
-        evReply(id, emid, epart, request.v >= 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        // a request for a newer version than this page makes gets the newest it makes (CD1), not EV1
+        evReply(id, emid, epart, request.v >= 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "w") {
