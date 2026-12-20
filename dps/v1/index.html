@@ -743,7 +743,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var offset = Math.floor(median); // whole seconds: the metadata seconds are floored
     var clock = function (tick) { return Math.floor(((tick - evPaused(rules, tick)) / TICK_RATE - offset) * 10 + 1e-6); };
     var curtime = function (tick, value) { return Math.floor((value - evGameStart(rules, tick) - offset) * 10 + 1e-6); };
-    if (ctx) { ctx.info = info; ctx.curtime = curtime; ctx.slotOf = slotOf; } // kept for the version 5 job (cdBuild)
+    if (ctx) { ctx.info = info; ctx.curtime = curtime; ctx.slotOf = slotOf; ctx.clock = clock; ctx.ult = rules.length ? L : []; ctx.ctrlSlot = ctrlSlot; } // kept for the version 5 job (cdBuild)
     var totalPaused = rules.length ? evPaused(rules, rules[rules.length - 1].tick) : 0;
 
     var kills = [];
@@ -844,14 +844,85 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   // have. Which tables: CD_HEROES (hero id -> its four signature ability ids) and the players' item ids (metadata; they hold the
   // upgraded abilities too) through CD_IDS (id -> entity class, built offline from the demos' create rows, see
   // CD-MAP below); the generic class CCitadel_Item_Empty serves most items. An id that is not in CD_IDS gets no windows.
-  // The query keeps, per entity, the rows where a cooldown value changed, and flags (f = 1) the rows that start a new cooldown
-  // (start >= the previous end): the engine rewrites start / end several times inside one cooldown (cooldown reduction
-  // items, rescaling), so a window = the first start of a flagged row .. the last end before the next flagged row.
+  // The query keeps, per entity, the rows where a cooldown value changed, and flags (f = 1) the rows whose start moved or
+  // whose end went back to 0 (a reset); of a run of unflagged rows (the end alone rewritten: cooldown reduction, rescaling)
+  // it keeps the last. The windows come from the rows' ticks (cdWindowsOf): the state a row sets holds from its tick, so a
+  // row after the running window's end starts a new one, shown from that tick (the engine dates some starts back: Ivy's Air
+  // Drop in 150434964 sets 393.6 .. 493.6 at its cast at 423.6), and a row inside it rescales, shifts or holds it (Air Drop
+  // kept 3.5 s from ready while Ivy takes damage, start and end moved together every half second); before, a start below the
+  // previous end merged them and her Air Drop read one 473 s window. The ultimate comes from the controller's rows (EV4's L,
+  // every change kept) when the slot has them, its ability table otherwise.
   // Reply text "CD1|" + records "slot.kind.id.d0.l0.d1.l1..." (comma separated; kind 0..2 ability slots 1..3, 3 the ultimate,
   // 9 an active item, 4..7 the recharge windows of the charge ability in slot kind - 4, 13 an item's recharge windows; id =
   // decimal murmur2 id; d = start minus the previous end (the first: minus 0), l = end minus start, base 36, match
-  // deciseconds like EV). "CD1|" alone when the demo has no row for those tables.
+  // deciseconds like EV), and for an ability that ever holds 2 charges or more, kind 20..23 (slot kind - 20) its charges
+  // left: "slot.kind.id.d0.n0.d1.n1..." (d = the change's time minus the change before's, the first from 0; n = the
+  // charges from then on; base 36). "CD1|" alone when the demo has no row for those tables.
   var CD_PER_QUERY = 48; // tables in one query (one query over 66 tables ran in deadlock-api; 561 do not: out of memory)
+
+  // ---- op "ev" version 6 (CD2): version 5's cooldowns and the troopers, the way the game's minimap has them ----
+  // The second job gets one more query: CCitadelTrooperMinimap, the one entity the game fills for the minimap's
+  // trooper dots (m_vecFOWEntities: 192 slots of m_nPosX / m_nPosY / m_nFlags, m_flUpdateInterval 0.2 s; rows every
+  // few ticks), its last row of every 33 ticks (user 2026-12-21: "update the tickrate per update to 33/tick"; 4662
+  // rows in 150434964, 613 KB zstd). Positions are bytes: world = (byte + 0.5 - 128) x 84 (the minimap square, 21504
+  // units; fitted on 360 CNPC_Trooper positions of 150434964: 84.34 units a byte, 127.1 at world 0, 1.4 bytes off on
+  // average). Flags: bit 2 a slot in use, bit 0 Amber (m_iTeamNum 2; 0 = Sapphire, 3). A slot at the square's edge
+  // (byte <= 3 or >= 252) is parked (most of the 192 at any time).
+  // Reply text "CD2|" + version 5's records + "|" + the troopers: "t0.dt,track,track..." where t0 = the first
+  // sample's match time (deciseconds, base 36) and dt one base-36 character per later sample, its gap from the one
+  // before (a gap over 35: "_" + base 36 + "_"); a track = one trooper's run of samples "k0.team.x0.y0.moves": k0 the
+  // first sample's index (base 36), team 0 Amber / 1 Sapphire, x0 / y0 bytes (base 36), then one character per next
+  // sample from B64 ("A-Za-z0-9-_"): index (dx + 3) x 7 + (dy + 3) for a move of at most 3 bytes a side, or "_" +
+  // B64[dx + 32] + B64[dy + 32] for one of at most 12; a longer jump, a parked or empty sample ends it.
+  var TR_EVERY = 33;
+  var TR_QUERY = 'SELECT "tick", "x", "y", "f" FROM (SELECT "tick", "m_vecFOWEntities__m_nPosX" AS "x", "m_vecFOWEntities__m_nPosY" AS "y", ' +
+    '"m_vecFOWEntities__m_nFlags" AS "f", ROW_NUMBER() OVER (PARTITION BY "tick" / ' + TR_EVERY + ' ORDER BY "tick" DESC) AS "rn" ' +
+    "FROM CCitadelTrooperMinimap WHERE \"delta_type\" <> 'delete') WHERE \"rn\" = 1 ORDER BY \"tick\"";
+  var TR_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  function trBuild(ctx, rows) {
+    rows = evByTick(rows || []);
+    if (!rows.length) return "";
+    var times = [], tracks = [], open = {};
+    var parked = function (x, y) { return x <= 3 || x >= 252 || y <= 3 || y >= 252; };
+    for (var k = 0; k < rows.length; k++) {
+      var row = rows[k], t = ctx.clock(row.tick);
+      times.push(k ? Math.max(t, times[k - 1]) : t);
+      var xs = row.x || [], ys = row.y || [], fs = row.f || [];
+      var seen = {};
+      for (var i = 0; i < fs.length; i++) {
+        var f = fs[i], x = xs[i], y = ys[i];
+        if (!(f & 4) || typeof x !== "number" || typeof y !== "number" || parked(x, y)) continue;
+        var team = f & 1 ? 0 : 1, tr = open[i];
+        if (tr && tr.team === team && tr.last === k - 1) {
+          var dx = x - tr.x, dy = y - tr.y;
+          if (Math.abs(dx) <= 3 && Math.abs(dy) <= 3) tr.moves += TR_B64.charAt((dx + 3) * 7 + dy + 3);
+          else if (Math.abs(dx) <= 12 && Math.abs(dy) <= 12) {
+            tr.moves += "_" + TR_B64.charAt(dx + 32) + TR_B64.charAt(dy + 32);
+          } else tr = null;
+        } else tr = null;
+        if (!tr) {
+          tr = open[i] = { k0: k, team: team, x0: x, y0: y, moves: "" };
+          tracks.push(tr);
+        }
+        tr.x = x;
+        tr.y = y;
+        tr.last = k;
+        seen[i] = true;
+      }
+      for (var s in open) if (!seen[s]) delete open[s];
+    }
+    var dt = "";
+    for (var j = 1; j < times.length; j++) {
+      var d = times[j] - times[j - 1];
+      dt += d <= 35 ? d.toString(36) : "_" + d.toString(36) + "_";
+    }
+    var out = [times[0].toString(36) + "." + dt];
+    for (var n = 0; n < tracks.length; n++) {
+      var q = tracks[n];
+      out.push(q.k0.toString(36) + "." + q.team + "." + q.x0.toString(36) + "." + q.y0.toString(36) + "." + q.moves);
+    }
+    return out.join(",");
+  }
   var CD_CLASS_OF = null;
   function cdClassOf(id) {
     if (!CD_CLASS_OF) {
@@ -897,11 +968,12 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     }
     var l1 = 'SELECT *, LAG("s") OVER (' + w + ') AS "ps", LAG("x") OVER (' + w + ') AS "px", LAG("n") OVER (' + w + ') AS "pn", ' +
       'LAG("rs") OVER (' + w + ') AS "prs", LAG("rx") OVER (' + w + ') AS "prx" FROM (' + branches.join(" UNION ALL ") + ")";
-    var l2 = 'SELECT *, CASE WHEN "px" IS NULL OR "s" >= "px" - 0.01 THEN 1 ELSE 0 END AS "f" FROM (' + l1 + ') WHERE "s" IS DISTINCT FROM "ps" ' +
-      'OR "x" IS DISTINCT FROM "px" OR "n" IS DISTINCT FROM "pn" OR "rs" IS DISTINCT FROM "prs" OR "rx" IS DISTINCT FROM "prx"';
+    var l2 = 'SELECT *, CASE WHEN "px" IS NULL OR "s" IS DISTINCT FROM "ps" OR ("x" <= 0 AND "px" > 0) THEN 1 ELSE 0 END AS "f" FROM (' + l1 +
+      ') WHERE "s" IS DISTINCT FROM "ps" OR "x" IS DISTINCT FROM "px" OR "n" IS DISTINCT FROM "pn" OR "rs" IS DISTINCT FROM "prs" ' +
+      'OR "rx" IS DISTINCT FROM "prx"';
     var l3 = 'SELECT *, LEAD("f") OVER (' + w + ') AS "nf" FROM (' + l2 + ")";
-    return 'SELECT "c","tick","e","o","u","s","x","rs","rx","f" FROM (' + l3 + ') WHERE ("x" > 0 OR "rx" > 0) AND ("f" = 1 OR "nf" = 1 ' +
-      'OR "nf" IS NULL OR "n" IS DISTINCT FROM "pn" OR "rx" IS DISTINCT FROM "prx")';
+    return 'SELECT "c","tick","e","o","u","s","x","n","rs","rx","f" FROM (' + l3 + ') WHERE ("x" > 0 OR "rx" > 0 OR "px" > 0 ' +
+      'OR "n" IS DISTINCT FROM "pn") AND ("f" = 1 OR "nf" = 1 OR "nf" IS NULL OR "n" IS DISTINCT FROM "pn" OR "rx" IS DISTINCT FROM "prx")';
   }
 
   function cdQueries(tables) {
@@ -916,11 +988,34 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   // the job's rows -> CD text; ctx = the EV4 build's { info, curtime, slotOf }
+  // states [[tick clock, start, end or null (0: reset)], ...] in tick order, match deciseconds -> windows [[from, to], ...]
+  function cdWindowsOf(states) {
+    var out = [], cur = null, lastA = null, lastB = null;
+    for (var i = 0; i < states.length; i++) {
+      var t = states[i][0], a = states[i][1], b = states[i][2];
+      if (a === lastA && b === lastB) continue;
+      lastA = a;
+      lastB = b;
+      if (b === null || b <= t) { if (cur && cur[1] > t) cur[1] = t; cur = null; continue; }
+      if (!cur || t >= cur[1] - 1) { cur = [Math.max(a, t), b]; out.push(cur); continue; }
+      if (a >= t - 2 && a > cur[0] + 10) { cur[1] = t; cur = [t, b]; out.push(cur); continue; } // restarted at this tick
+      cur[1] = b;
+    }
+    return out;
+  }
+
   function cdBuild(ctx, results) {
     var slotHero = {}, owned = {};
     for (var p = 0; p < ctx.info.players.length; p++) {
       slotHero[ctx.info.players[p].player_slot] = CD_HEROES[ctx.info.players[p].hero_id] || [];
       owned[ctx.info.players[p].player_slot] = cdPlayerIds(ctx.info.players[p]);
+    }
+    var chg = {}, ctxUlt = {}; // charge series by record; the controller's ultimate states by slot
+    for (var l = 0; ctx.ult && l < ctx.ult.length; l++) {
+      var ur = ctx.ult[l], us0 = ctx.ctrlSlot[ur.e];
+      if (!us0 || !slotHero[us0] || slotHero[us0][3] === undefined) continue;
+      if (!ctxUlt[us0]) ctxUlt[us0] = [];
+      ctxUlt[us0].push([ctx.clock(ur.tick), ur.en > 0 ? ctx.curtime(ur.tick, ur.s) : 0, ur.en > 0 ? ctx.curtime(ur.tick, ur.en) : null]);
     }
     var groups = {}, order = [];
     for (var r = 0; r < results.length; r++) {
@@ -933,32 +1028,31 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var wins = {}; // "slot.kind.id" -> [[start, end], ...]
     for (var g = 0; g < order.length; g++) {
       var rows = groups[order[g]].slice().sort(function (a, b) { return a.tick - b.tick; });
-      var slot = 0, id = -1, cool = [], charge = [], cur = null, rcur = null, lastS = null, lastX = null;
+      var slot = 0, id = -1, states = [], counts = [], maxN = 0, rstates = [];
       for (var q = 0; q < rows.length; q++) {
         var rw = rows[q];
         if (!slot) slot = ctx.slotOf(rw.o);
         if (id < 0) id = cdId(rw.u);
-        if (rw.x > 0) {
-          var a = ctx.curtime(rw.tick, rw.s), b = ctx.curtime(rw.tick, rw.x);
-          if (rw.f === 1 || !cur) { cur = [a, b]; cool.push(cur); } else cur[1] = b;
-        }
-        if (rw.rx > 0 && (rw.rs !== lastS || rw.rx !== lastX)) {
-          var ra = ctx.curtime(rw.tick, rw.rs), rb = ctx.curtime(rw.tick, rw.rx);
-          if (!rcur || rw.rs >= lastX - 0.01) { rcur = [ra, rb]; charge.push(rcur); } else rcur[1] = rb;
-          lastS = rw.rs;
-          lastX = rw.rx;
-        }
+        var at = ctx.clock(rw.tick);
+        if (rw.x > 0 || rw.f === 1) states.push([at, rw.x > 0 ? ctx.curtime(rw.tick, rw.s) : 0, rw.x > 0 ? ctx.curtime(rw.tick, rw.x) : null]);
+        if (typeof rw.n === "number" && (!counts.length || counts[counts.length - 1][1] !== rw.n)) { counts.push([at, rw.n]); if (rw.n > maxN) maxN = rw.n; }
+        if (rw.rx > 0) rstates.push([at, ctx.curtime(rw.tick, rw.rs), ctx.curtime(rw.tick, rw.rx)]);
       }
       if (!slot || id < 0 || !owned[slot] || !owned[slot][id]) continue;
       var kind = slotHero[slot].indexOf(id);
       var kinds = kind >= 0 ? [kind, 4 + kind] : [9, 13];
-      var lists = [cool, charge];
+      var lists = [cdWindowsOf(states), cdWindowsOf(rstates)];
       for (var k = 0; k < 2; k++) {
-        if (!lists[k].length) continue;
+        if (!lists[k].length || (kind === 3 && k === 0 && ctxUlt[slot])) continue;
         var rec = slot + "." + kinds[k] + "." + id;
         if (!wins[rec]) wins[rec] = [];
         wins[rec] = wins[rec].concat(lists[k]);
       }
+      if (kind >= 0 && maxN >= 2) chg[slot + "." + (20 + kind) + "." + id] = counts;
+    }
+    for (var us in ctxUlt) {
+      var uw = cdWindowsOf(ctxUlt[us]);
+      if (uw.length && slotHero[us][3] !== undefined) wins[us + ".3." + slotHero[us][3]] = uw;
     }
     var recs = Object.keys(wins).sort(function (x, y) {
       var xs = x.split("."), ys = y.split(".");
@@ -977,6 +1071,20 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       }
       if (any) out.push(text);
     }
+    var crecs = Object.keys(chg);
+    for (var cr = 0; cr < crecs.length; cr++) {
+      var series = chg[crecs[cr]], ctext = crecs[cr], prev = 0;
+      for (var cs = 0; cs < series.length; cs++) {
+        var when = Math.max(series[cs][0], prev);
+        ctext += "." + (when - prev).toString(36) + "." + Math.max(0, series[cs][1]).toString(36);
+        prev = when;
+      }
+      out.push(ctext);
+    }
+    out.sort(function (x, y) {
+      var xs = x.split("."), ys = y.split(".");
+      return xs[0] - ys[0] || xs[1] - ys[1] || xs[2] - ys[2];
+    });
     return "CD1|" + out.join(",");
   }
 
@@ -984,8 +1092,10 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
   function cdStart(cd, ev4) {
     var tables = cdTables(ev4.ctx.info);
-    if (!tables.length) { cd.text = "CD1|"; cd.state = "done"; return; }
-    cd.queries = cdQueries(tables);
+    cd.queries = tables.length ? cdQueries(tables) : [];
+    cd.nCd = cd.queries.length;
+    if (cd.level === 6) cd.queries.push(TR_QUERY);
+    if (!cd.queries.length) { cd.text = cdBuild(ev4.ctx, []); cd.state = "done"; return; }
     if (cd.queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
     var body = JSON.stringify({ match_id: Number(cd.mid), queries: cd.queries, format: "ndjson" });
     evXhr("POST", DEMO_API, body, function (status, text) {
@@ -1032,7 +1142,10 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (cd.state !== "working") return;
       if (i >= urls.length) {
         cd.stage = "cdbuild";
-        try { cd.text = cdBuild(ev4.ctx, results); } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
+        try {
+          var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd));
+          cd.text = cd.level === 6 ? "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]) : cdText;
+        } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
         cd.state = "done";
         return;
       }
@@ -1049,13 +1162,14 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     next(0);
   }
 
-  function evCdReply(id, mid, part) {
+  function evCdReply(id, mid, part, level) {
     var ev4 = evStart(mid, 4); // the EV4 job of the match: reused when done (same page), (re)started otherwise
     var cd = null;
     if (ev4.state === "done") {
-      cd = evs[mid + ":5"];
+      cd = evs[mid + ":" + level];
       if (!cd || cd.ev4 !== ev4 || (cd.state === "failed" && Date.now() - cd.failedAt >= EV_RETRY_MS)) {
-        cd = evs[mid + ":5"] = { state: "working", stage: "cdpost", w: -1, postedAt: 0, text: "", queries: [], err: "", failedAt: 0, ev4: ev4, mid: mid };
+        cd = evs[mid + ":" + level] = { state: "working", stage: "cdpost", w: -1, postedAt: 0, text: "", queries: [], nCd: 0, err: "", failedAt: 0,
+          ev4: ev4, mid: mid, level: level };
         cdStart(cd, ev4);
       }
     }
@@ -1071,7 +1185,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   function evReply(id, mid, part, version) {
-    if (version === 5) { evCdReply(id, mid, part); return; }
+    if (version === 5 || version === 6) { evCdReply(id, mid, part, version); return; }
     var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
@@ -1111,7 +1225,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr" });
         return;
       }
       if (request.o === "r") {
@@ -1166,8 +1280,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var emid = String(request.m);
         var epart = request.k;
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
-        // a request for a newer version than this page makes gets the newest it makes (CD1), not EV1
-        evReply(id, emid, epart, request.v >= 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
+        evReply(id, emid, epart, request.v >= 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "w") {
