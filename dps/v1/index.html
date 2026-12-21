@@ -35,11 +35,13 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 //   512 chars (the page checks v and rows)
 // Ops (request {i,o,...} in the URL fragment): hello, r (read), w (write, c = the record as text), it (one player's
 // item purchases: m = match id, h = hero id), mp (the match replay's data, chunk k of n: m = match id, k = chunk; "v": 2
-// asks for version 2, RP2 = RP1 + every purchase + the mid-boss kills), ev (the match's demo events, chunk k of n: m = match
+// asks for version 2, RP2 = RP1 + every purchase + the mid-boss kills, "v": 3 for RP3 = RP2 with each path's samples on
+// the 1 s grid only, see mpRegular), ev (the match's demo events, chunk k of n: m = match
 // id, k = chunk; the first request starts a deadlock-api demo job, see the "ev" block below; "v": 2 asks for EV2 = EV1 + the
 // hero heights, "v": 3 for EV3 = EV2 + the rifts (RF, RP) and each team's net worth (NW), see evRift and evNet, "v": 4 for
 // EV4 = EV3 + the zipline nodes' owners over time (ZN), see evZip, "v": 5 for CD1 = the exact cooldown windows of the abilities
-// and active items, a second demo job, see the "ev version 5" block).
+// and active items, a second demo job, see the "ev version 5" block, "v": 6 for CD2 = CD1 + the troopers, "v": 7 for EV5 =
+// EV4 + the heroes' paths 8 times a second (PT), see evPt, "v": 8 for CD2 on top of the version 7 job).
 // "it" and "mp" read deadlock-api's public match metadata (the only request this page sends anywhere, besides the demo
 // job of "ev"; nothing is stored). "it" replies v = [[item class name, bought s, sold s (0: kept)], ...] in purchase order, x = 0 when
 // deadlock-api does not have the match or the hero is not in it. "mp" replies d = chunk k of the replay text (see
@@ -195,6 +197,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   // Version 2 (request "v": 2): the tag is RP2 and two sections follow the positions:
   //   buys        slot.bought s.item id.upgrade id.sold s.upgrade_info, every players[].items[] row in the metadata order
   //   midboss     destroyed s.team killed.team claimed (0 / 1, 9: none), every mid_boss[] row
+  // Version 3 (request "v": 3): RP3, RP2's sections with each path's samples on the 1 s grid only (mpRegular).
   // Characters are the URL-safe base64 alphabet (B64). Returns "" when the match has no positions.
   function replayText(info, version) {
     var mp = info.match_paths;
@@ -211,11 +214,13 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       var path = mp.paths[i];
       var player = bySlot[path.player_slot];
       if (!player || !Array.isArray(path.x_pos) || !Array.isArray(path.y_pos)) continue;
-      var n = Math.min(path.x_pos.length, path.y_pos.length);
+      var grid = version === 3 ? mpRegular(path, player, info.duration_s | 0) : null;
+      var n = grid ? grid.length : Math.min(path.x_pos.length, path.y_pos.length);
       players.push([path.player_slot, player.hero_id | 0, player.team | 0, player.account_id || 0, n].join("."));
       var health = Array.isArray(path.health) ? path.health : [];
       var out = new Array(n);
-      for (var s = 0; s < n; s++) {
+      for (var g = 0; g < n; g++) {
+        var s = grid ? grid[g] : g;
         var hp = s < health.length ? Math.round((health[s] | 0) * 63 / 100) : 63;
         if (hp < 0) hp = 0;
         if (hp > 63) hp = 63;
@@ -223,7 +228,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         // north is up on the map: the 12-bit y counts down from the north edge
         var x = q12(path.x_min + path.x_pos[s] / xr * (path.x_max - path.x_min));
         var y = 4095 - q12(path.y_min + path.y_pos[s] / yr * (path.y_max - path.y_min));
-        out[s] = B64[x >> 6] + B64[x & 63] + B64[y >> 6] + B64[y & 63] + B64[hp];
+        out[g] = B64[x >> 6] + B64[x & 63] + B64[y >> 6] + B64[y & 63] + B64[hp];
       }
       pos.push(out.join(""));
       var dd = Array.isArray(player.death_details) ? player.death_details : [];
@@ -240,8 +245,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (typeof obj[o].team_objective_id !== "number") continue;
       objectives.push([obj[o].team_objective_id, obj[o].team | 0, obj[o].destroyed_time_s | 0].join("."));
     }
-    var parts = ["RP" + (version === 2 ? 2 : 1), info.duration_s | 0, mp.interval_s || 1, players.join(","), deaths.join(","), objectives.join(","), pos.join("")];
-    if (version === 2) {
+    var parts = ["RP" + (version === 3 ? 3 : version === 2 ? 2 : 1), info.duration_s | 0, mp.interval_s || 1, players.join(","), deaths.join(","), objectives.join(","), pos.join("")];
+    if (version === 2 || version === 3) {
       // buys: every players[].items[] row in the metadata order, slot.bought s.item id.upgrade id.sold s (0: kept).upgrade_info
       // midboss: every mid_boss[] row, destroyed s.team killed.team claimed (0 / 1, 9: none)
       var buys = [], boss = [];
@@ -258,6 +263,58 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       parts.push(buys.join(","), boss.join(","));
     }
     return parts.join("|");
+  }
+
+  // A path is one sample a second plus inserted pairs of move_type 1 (Ability) samples, the position before and after an
+  // ability move, off the grid: n = duration_s + 1 + the inserted ones (matched against the demo 8-16 times a second in
+  // 151652821, 150434964, 157672819; taking every sample as a second left Pocket 168 s behind at the end). Returns the
+  // indices of the samples on the grid. A death is an anchor: its first health 0 sample is grid second game_time_s + 1.
+  // Between anchors the inserted pairs are the adjacent move_type 1 pairs where the grid would stand still: the shortest
+  // steps into and out of the pair first.
+  function mpRegular(path, player, duration) {
+    var n = Math.min(path.x_pos.length, path.y_pos.length);
+    var keep = [], i, j;
+    for (i = 0; i < n; i++) keep.push(true);
+    var extra = n - (duration + 1);
+    var mt = Array.isArray(path.move_type) ? path.move_type : [];
+    var hp = Array.isArray(path.health) ? path.health : [];
+    if (extra > 0 && mt.length >= n) {
+      var xr = path.x_max - path.x_min, yr = path.y_max - path.y_min;
+      var step = function (a, b) {
+        return Math.sqrt(Math.pow((path.x_pos[b] - path.x_pos[a]) / 16383 * xr, 2) + Math.pow((path.y_pos[b] - path.y_pos[a]) / 16383 * yr, 2));
+      };
+      var times = (Array.isArray(player.death_details) ? player.death_details : []).map(function (d) { return d.game_time_s | 0; });
+      times.sort(function (a, b) { return a - b; });
+      var starts = [];
+      for (i = 1; i < n && i < hp.length; i++) if (hp[i] === 0 && hp[i - 1] > 0) starts.push(i);
+      var bounds = [[0, 0]], prev = 0, last = -1;
+      for (var d = 0; d < times.length; d++) {
+        for (var c = 0; c < starts.length; c++) {
+          var off = starts[c] - (times[d] + 1);
+          if (off >= prev && off <= extra && off % 2 === 0 && starts[c] > last) { bounds.push([starts[c], off]); prev = off; last = starts[c]; break; }
+        }
+      }
+      bounds.push([n, extra]);
+      for (var b = 1; b < bounds.length; b++) {
+        var a0 = bounds[b - 1][0], a1 = bounds[b][0], need = bounds[b][1] - bounds[b - 1][1], rem = 0;
+        if (need <= 0) continue;
+        var cands = [];
+        for (j = a0; j + 1 < a1; j++) {
+          if (mt[j] !== 1 || mt[j + 1] !== 1) continue;
+          var pre = j > 0 ? step(j - 1, j) : 0, post = j + 2 < n ? step(j + 1, j + 2) : 0;
+          cands.push([-Math.min(pre, post) - 0.25 * Math.max(pre, post), j]);
+        }
+        cands.sort(function (p, q) { return q[0] - p[0] || q[1] - p[1]; });
+        for (var k = 0; k < cands.length && rem < need; k++) {
+          j = cands[k][1];
+          if (keep[j] && keep[j + 1]) { keep[j] = keep[j + 1] = false; rem += 2; }
+        }
+        for (j = a1 - 1; j >= a0 && rem < need; j--) if (keep[j] && mt[j] === 1) { keep[j] = false; rem++; }
+      }
+    }
+    var grid = [];
+    for (i = 0; i < n; i++) if (keep[i]) grid.push(i);
+    return grid;
   }
 
 
@@ -340,7 +397,18 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     'FROM HudGameAnnouncementEvent WHERE "title_locstring" = \'#Citadel_HUD_Koth_Warning\')';
   var EV_MAX_QUERIES = 16;
 
+  // Op ev version 7 (EV5 = EV4 + PT, see evPt): the version 4 job with query 10 (the mean height per 32 ticks) replaced
+  // by the hero pawns' alive rows every 8th tick, in 4 units (x, y) and 8 units (z): the same table, so the same job
+  // count and about the same cost (live 2026-12-21: this query alone 11-14 units, 1.4-1.8 MB of zstd for 31-40 minutes).
+  // The heights (EV2's Z) come from its rows.
+  var EV7_PT = 'SELECT CAST("tick" / 8 AS BIGINT) AS "t", "entity_index" AS "e", ' +
+    'CAST(ROUND(("CBodyComponent__m_cellX" * 512 + "CBodyComponent__m_vecX" - 32768) / 4) AS BIGINT) AS "x", ' +
+    'CAST(ROUND(("CBodyComponent__m_cellY" * 512 + "CBodyComponent__m_vecY" - 32768) / 4) AS BIGINT) AS "y", ' +
+    'CAST(ROUND(("CBodyComponent__m_cellZ" * 512 + "CBodyComponent__m_vecZ" - 32768) / 8) AS BIGINT) AS "z" ' +
+    'FROM CCitadelPlayerPawn WHERE "tick" % 8 = 0 AND "m_lifeState" = 0 AND "CBodyComponent__m_cellX" IS NOT NULL';
+
   function evQueries(level) {
+    if (level === 7) { var q = evQueries(4); q[10] = EV7_PT; return q; }
     if (level === 4) return EV_QUERIES.concat(EV3_QUERIES.slice(0, 2), [EV4_SPAWN_WARN], EV3_QUERIES.slice(4), EV4_QUERIES);
     return level === 3 ? EV_QUERIES.concat(EV3_QUERIES) : EV_QUERIES;
   }
@@ -460,10 +528,13 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (i >= urls.length) {
         ev.stage = "build";
         try {
-          if (ev.level === 4) results = evUnmerge(results);
-          ev.text = evBuild(info, results); ev.text2 = evBuild(info, results, 2);
-          if (ev.level >= 3) ev.text3 = evBuild(info, results, 3);
-          if (ev.level === 4) ev.text4 = evBuild(info, results, 4, ev.ctx = {});
+          if (ev.level >= 4) results = evUnmerge(results);
+          if (ev.level === 7) ev.text7 = evBuild(info, results, 7, ev.ctx = {});
+          else {
+            ev.text = evBuild(info, results); ev.text2 = evBuild(info, results, 2);
+            if (ev.level >= 3) ev.text3 = evBuild(info, results, 3);
+            if (ev.level === 4) ev.text4 = evBuild(info, results, 4, ev.ctx = {});
+          }
         } catch (error) { evFail(ev, "build " + (error && error.message ? error.message : error)); return; }
         ev.state = "done";
         return;
@@ -822,14 +893,108 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     }
     var parts = ["EV1", offset * 10 + "." + diffs.length + "." + Math.round(totalPaused / TICK_RATE), kills.join(","), bags.join(","),
       rejuv.join(","), bosses.join(","), urnText.join(","), dict.join(","), casts.join(","), ult.join(",")];
-    if (v2 === 2 || v2 === 3 || v2 === 4) { parts[0] = "EV2"; parts.push(evZ(res[10], pawnSlot, clock)); }
-    if (v2 === 3 || v2 === 4) {
+    if (v2 === 2 || v2 === 3 || v2 === 4 || v2 === 7) { parts[0] = "EV2"; parts.push(evZ(v2 === 7 ? evPtHeights(res[10]) : res[10], pawnSlot, clock)); }
+    if (v2 === 3 || v2 === 4 || v2 === 7) {
       parts[0] = "EV3";
       var rift = evRift(res, clock, curtime);
       parts.push(rift.rf, rift.rp, evNet(res[15], clock));
     }
-    if (v2 === 4) { parts[0] = "EV4"; parts.push(evZip(res[16], clock)); }
+    if (v2 === 4 || v2 === 7) { parts[0] = "EV4"; parts.push(evZip(res[16], clock)); }
+    if (v2 === 7) {
+      parts[0] = "EV5";
+      parts.push(evPt(res[10], pawnSlot, function (tick) { return ((tick - evPaused(rules, tick)) / TICK_RATE - offset) * 8; }));
+    }
     return parts.join("|");
+  }
+
+  // EV7_PT's rows as query 10's (EV2 Z): the mean height per 32-tick bucket
+  function evPtHeights(rows) {
+    var sums = {}, out = [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (typeof r.t !== "number" || typeof r.e !== "number" || typeof r.z !== "number") continue;
+      var key = r.e + ":" + Math.floor(r.t / 4), s = sums[key];
+      if (!s) { s = sums[key] = { e: r.e, b: Math.floor(r.t / 4), z: 0, n: 0 }; out.push(s); }
+      s.z += r.z * 8;
+      s.n++;
+    }
+    return out.map(function (s) { return { e: s.e, b: s.b, z: Math.round(s.z / s.n) }; });
+  }
+
+  // The PT section of EV5: per player slot "slot.keys", the keys of his alive path in match time, a key only where a
+  // straight line from the key before (at the same time along it) would leave the path by more than PT_EPS. Keys in
+  // the B64 alphabet as varints of 5 bits (32 = more follows): the first key t, zz(x), zz(y), zz(z), each next one
+  // dt * 2 + cut, zz(dx), zz(dy), zz(dz); t in 1/8 s of the match clock, x and y in 4 units, z in 8 units (world, the
+  // pawn's origin), zz(v) = v >= 0 ? 2v : -2v - 1. cut 1: no line from the key before (a teleport or a step of more
+  // than PT_TELEPORT, or a gap of more than PT_GAP: dead, a new pawn).
+  var PT_EPS = 8; // world units
+  var PT_TELEPORT = 625; // world units in 1/8 s (5000 u/s; ziplines reach 2800, teleports 6000 and more)
+  var PT_GAP = 2; // 1/8 s steps
+  var PT_SPAN = 64; // the longest line between two keys, 1/8 s
+  function evVarint(v, out) {
+    while (v >= 32) { out.push(B64[32 | (v & 31)]); v = Math.floor(v / 32); }
+    out.push(B64[v]);
+  }
+  function evZz(v) { return v >= 0 ? 2 * v : -2 * v - 1; }
+  function evPt(rows, pawnSlot, clock8) {
+    var bySlot = {}, i;
+    for (i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var slot = typeof r.e === "number" && pawnSlot[r.e & 0x3FFF];
+      if (!slot || typeof r.t !== "number" || typeof r.x !== "number" || typeof r.y !== "number" || typeof r.z !== "number") continue;
+      (bySlot[slot] || (bySlot[slot] = [])).push(r);
+    }
+    var records = [];
+    Object.keys(bySlot).map(Number).sort(function (a, b) { return a - b; }).forEach(function (slot) {
+      var list = bySlot[slot].sort(function (a, b) { return a.t - b.t; });
+      var T = [], X = [], Y = [], Z = [];
+      for (var k = 0; k < list.length; k++) {
+        var t = Math.round(clock8(list[k].t * 8));
+        if (t < 0 || (T.length && t <= T[T.length - 1])) continue; // before the clock, or paused
+        T.push(t); X.push(list[k].x); Y.push(list[k].y); Z.push(list[k].z);
+      }
+      var n = T.length;
+      if (!n) return;
+      var cut = [true];
+      for (k = 1; k < n; k++) {
+        var dt = T[k] - T[k - 1];
+        cut.push(dt > PT_GAP || Math.sqrt(Math.pow((X[k] - X[k - 1]) * 4, 2) + Math.pow((Y[k] - Y[k - 1]) * 4, 2)) > PT_TELEPORT * dt);
+      }
+      var keys = [], eps2 = PT_EPS * PT_EPS;
+      for (var a = 0; a < n;) {
+        var end = a + 1;
+        while (end < n && !cut[end]) end++;
+        var at = a;
+        keys.push(at);
+        while (at < end - 1) {
+          var best = at + 1;
+          for (var c = at + 2; c < end && T[c] - T[at] <= PT_SPAN; c++) {
+            var fits = true;
+            for (var m = at + 1; m < c && fits; m++) {
+              var f = (T[m] - T[at]) / (T[c] - T[at]);
+              var ex = (X[at] + (X[c] - X[at]) * f - X[m]) * 4, ey = (Y[at] + (Y[c] - Y[at]) * f - Y[m]) * 4;
+              var ez = (Z[at] + (Z[c] - Z[at]) * f - Z[m]) * 8;
+              fits = ex * ex + ey * ey + ez * ez <= eps2;
+            }
+            if (!fits) break;
+            best = c;
+          }
+          keys.push(best);
+          at = best;
+        }
+        a = end;
+      }
+      var out = [];
+      for (k = 0; k < keys.length; k++) {
+        var j = keys[k];
+        if (!k) { evVarint(T[j], out); evVarint(evZz(X[j]), out); evVarint(evZz(Y[j]), out); evVarint(evZz(Z[j]), out); continue; }
+        var p = keys[k - 1];
+        evVarint((T[j] - T[p]) * 2 + (cut[j] ? 1 : 0), out);
+        evVarint(evZz(X[j] - X[p]), out); evVarint(evZz(Y[j] - Y[p]), out); evVarint(evZz(Z[j] - Z[p]), out);
+      }
+      records.push(slot + "." + out.join(""));
+    });
+    return records.join(",");
   }
 
   // CD-MAP: generated from vdata + the demos' create rows (id -> entity class); see .tmp/re/cooldowns/cdw/build_map.py
@@ -1094,7 +1259,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var tables = cdTables(ev4.ctx.info);
     cd.queries = tables.length ? cdQueries(tables) : [];
     cd.nCd = cd.queries.length;
-    if (cd.level === 6) cd.queries.push(TR_QUERY);
+    if (cd.level >= 6) cd.queries.push(TR_QUERY);
     if (!cd.queries.length) { cd.text = cdBuild(ev4.ctx, []); cd.state = "done"; return; }
     if (cd.queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
     var body = JSON.stringify({ match_id: Number(cd.mid), queries: cd.queries, format: "ndjson" });
@@ -1144,7 +1309,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         cd.stage = "cdbuild";
         try {
           var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd));
-          cd.text = cd.level === 6 ? "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]) : cdText;
+          cd.text = cd.level >= 6 ? "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]) : cdText;
         } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
         cd.state = "done";
         return;
@@ -1163,7 +1328,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   function evCdReply(id, mid, part, level) {
-    var ev4 = evStart(mid, 4); // the EV4 job of the match: reused when done (same page), (re)started otherwise
+    // the events' job of the match (version 8: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
+    var ev4 = evStart(mid, level === 8 ? 7 : 4);
     var cd = null;
     if (ev4.state === "done") {
       cd = evs[mid + ":" + level];
@@ -1185,14 +1351,14 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   function evReply(id, mid, part, version) {
-    if (version === 5 || version === 6) { evCdReply(id, mid, part, version); return; }
+    if (version === 5 || version === 6 || version === 8) { evCdReply(id, mid, part, version); return; }
     var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
       reply({ i: id, o: "ev", ok: true, x: 0, s: ev.stage, w: ev.w, q: ev.postedAt ? Math.floor((Date.now() - ev.postedAt) / 1000) : -1 });
       return;
     }
-    var text = version === 4 ? ev.text4 : version === 3 ? ev.text3 : version === 2 ? ev.text2 : ev.text;
+    var text = version === 7 ? ev.text7 : version === 4 ? ev.text4 : version === 3 ? ev.text3 : version === 2 ? ev.text2 : ev.text;
     var total = Math.ceil(text.length / EV_CHUNK);
     if (part >= total) { reply({ i: id, o: "ev", ok: false, e: "no such chunk" }); return; }
     reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
@@ -1225,7 +1391,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt" });
         return;
       }
       if (request.o === "r") {
@@ -1258,7 +1424,12 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
           if (entry.state === "error") { reply({ i: id, o: "mp", ok: false, e: entry.error }); return; }
           if (entry.state !== "done") { reply({ i: id, o: "mp", ok: true, x: 0 }); return; }
           var text = "";
-          if (request.v === 2) {
+          if (request.v === 3) {
+            if (entry.replay3 === undefined) {
+              try { entry.replay3 = replayText(entry.info, 3); } catch (error) { entry.replay3 = ""; }
+            }
+            text = entry.replay3;
+          } else if (request.v === 2) {
             if (entry.replay2 === undefined) {
               try { entry.replay2 = replayText(entry.info, 2); } catch (error) { entry.replay2 = ""; }
             }
@@ -1281,7 +1452,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var epart = request.k;
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
         // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
-        evReply(id, emid, epart, request.v >= 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        evReply(id, emid, epart, request.v >= 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "w") {
