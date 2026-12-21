@@ -1479,6 +1479,32 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       poll();
     });
   }
+  // the discovery of a match, memoized: asked with the events' job (an op ev request with "d": 1) so that it is in when the events are,
+  // else when version 9 is first asked. A failed one (no schema, busy, no demo) is asked again after EV_RETRY_MS; the waiters get its
+  // rows, or null.
+  var cdxDisc = {};
+  function cdxDiscStart(mid) {
+    var d = cdxDisc[mid];
+    if (d && (d.state !== "failed" || Date.now() - d.failedAt < EV_RETRY_MS)) return d;
+    d = cdxDisc[mid] = { state: "working", mid: mid, rows: null, why: "", failedAt: 0, waiters: [], job: { stage: "cdpost", w: -1, postedAt: 0, done: false } };
+    var finish = function (rows, why) {
+      if (d.state !== "working") return;
+      d.state = rows ? "done" : "failed";
+      d.rows = rows;
+      d.why = why;
+      d.failedAt = Date.now();
+      d.job.done = true;
+      var list = d.waiters;
+      d.waiters = [];
+      for (var i = 0; i < list.length; i++) list[i](d);
+    };
+    evXhr("GET", CDX_SCHEMA + mid, null, function (status, text) {
+      var tables = status === 200 ? cdxTables(text) : null;
+      if (!tables || !tables.length) { finish(null, "schema"); return; }
+      cdxJob(d, [cdxDiscoverQuery(tables)], d.job, function (results) { finish(results[0] || [], ""); }, function (code) { finish(null, code); });
+    });
+    return d;
+  }
   function cdxProgress(cd) {
     var best = "cdpost", rank = { cdpost: 0, cdfetch: 1, cdqueued: 2, cdrunning: 3 }, w = -1;
     for (var i = 0; i < cd.jobs.length; i++) {
@@ -1499,7 +1525,8 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var read = {}, i;
     for (i = 0; i < tables.length; i++) read[tables[i]] = 1;
     cd.postedAt = Date.now();
-    cd.jobs = [{ stage: "cdpost", w: -1, postedAt: 0, done: false }, { stage: "cdpost", w: -1, postedAt: 0, done: false }];
+    var disc = cdxDiscStart(cd.mid);
+    cd.jobs = [{ stage: "cdpost", w: -1, postedAt: 0, done: false }, disc.job];
     var main = null, found = null, finished = false;
     var fail = function (code) { if (!finished) { finished = true; cdFail(cd, code); } };
     var finish = function (results) {
@@ -1525,20 +1552,14 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       cdxJob(cd, eq, job, function (rows) { job.done = true; finish(main.concat(rows)); }, fail);
     };
     cdxJob(cd, queries, cd.jobs[0], function (results) { cd.jobs[0].done = true; main = results; cdxProgress(cd); settle(); }, fail);
-    // the discovery: the schema's tables, one query; any trouble leaves the main job's tables
-    var skip = function (why) { cd.jobs[1].done = true; found = { rows: null, why: why }; cd.discovery = why; cdxProgress(cd); settle(); };
-    evXhr("GET", CDX_SCHEMA + cd.mid, null, function (status, text) {
-      if (cd.state !== "working") return;
-      var list = status === 200 ? cdxTables(text) : null;
-      if (!list || !list.length) { skip("schema"); return; }
-      cdxJob(cd, [cdxDiscoverQuery(list)], cd.jobs[1], function (results) {
-        cd.jobs[1].done = true;
-        found = { rows: results[0] || [], why: "" };
-        cd.discovery = "ok";
-        cdxProgress(cd);
-        settle();
-      }, function (code) { if (code === "nodemo") fail(code); else skip(code); });
-    });
+    // the discovery (the schema's tables, one query; it may be done already): any trouble leaves the main job's tables
+    var onDisc = function () {
+      found = { rows: disc.rows, why: disc.why };
+      cd.discovery = disc.rows ? "ok" : disc.why;
+      cdxProgress(cd);
+      settle();
+    };
+    if (disc.state === "working") disc.waiters.push(onDisc); else onDisc();
   }
 
   // ---- op "st": per-hero status spans (a third deadlock-api job on the version 7 job's clock and slots, like op cd) ----
@@ -1910,6 +1931,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (request.o === "ev") {
         var emid = String(request.m);
         var epart = request.k;
+        if (request.d === 1 && /^\d{1,12}$/.test(emid)) cdxDiscStart(emid); // a client that will ask version 9: discover beside the events' job
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
         // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
         evReply(id, emid, epart, request.v >= 9 ? 9 : request.v === 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
