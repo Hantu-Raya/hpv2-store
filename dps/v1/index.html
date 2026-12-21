@@ -829,7 +829,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     var offset = Math.floor(median); // whole seconds: the metadata seconds are floored
     var clock = function (tick) { return Math.floor(((tick - evPaused(rules, tick)) / TICK_RATE - offset) * 10 + 1e-6); };
     var curtime = function (tick, value) { return Math.floor((value - evGameStart(rules, tick) - offset) * 10 + 1e-6); };
-    if (ctx) { ctx.info = info; ctx.curtime = curtime; ctx.slotOf = slotOf; ctx.clock = clock; ctx.ult = rules.length ? L : []; ctx.ctrlSlot = ctrlSlot; } // kept for the version 5 job (cdBuild)
+    if (ctx) { ctx.info = info; ctx.curtime = curtime; ctx.slotOf = slotOf; ctx.clock = clock; ctx.ult = rules.length ? L : []; ctx.ctrlSlot = ctrlSlot; ctx.kills = K; } // kept for the version 5 job (cdBuild) and the status job (stBuild)
     var totalPaused = rules.length ? evPaused(rules, rules[rules.length - 1].tick) : 0;
 
     var kills = [];
@@ -1295,10 +1295,15 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   function cdFail(cd, code) { evFail(cd, code); }
 
   function cdStart(cd, ev4) {
-    var tables = cdTables(ev4.ctx.info);
-    cd.queries = tables.length ? cdQueries(tables) : [];
-    cd.nCd = cd.queries.length;
-    if (cd.level >= 6) cd.queries.push(TR_QUERY);
+    if (cd.kind === "st") {
+      cd.queries = ST_QUERIES.slice();
+      cd.nCd = cd.queries.length;
+    } else {
+      var tables = cdTables(ev4.ctx.info);
+      cd.queries = tables.length ? cdQueries(tables) : [];
+      cd.nCd = cd.queries.length;
+      if (cd.level >= 6) cd.queries.push(TR_QUERY);
+    }
     if (!cd.queries.length) { cd.text = cdBuild(ev4.ctx, []); cd.state = "done"; return; }
     if (cd.queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
     var body = JSON.stringify({ match_id: Number(cd.mid), queries: cd.queries, format: "ndjson" });
@@ -1347,8 +1352,11 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (i >= urls.length) {
         cd.stage = "cdbuild";
         try {
-          var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd));
-          cd.text = cd.level >= 6 ? "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]) : cdText;
+          if (cd.kind === "st") cd.text = stBuild(ev4.ctx, results);
+          else {
+            var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd));
+            cd.text = cd.level >= 6 ? "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]) : cdText;
+          }
         } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
         cd.state = "done";
         return;
@@ -1366,27 +1374,107 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     next(0);
   }
 
-  function evCdReply(id, mid, part, level) {
-    // the events' job of the match (version 8: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
-    var ev4 = evStart(mid, level === 8 ? 7 : 4);
+  // ---- op "st": per-hero status spans (a third deadlock-api job on the version 7 job's clock and slots, like op cd) ----
+  // Asked once the events are in (the page keeps their job). Three queries: the pawns' status bits, the abilities that
+  // carry a status (AbilityNotifyEvent) and the cube casts. Reply text "SP1|ids|records":
+  //   ids      the abilities the spans name, ability ids (the vdata ids of RP_TABLES) in base 36, "," between
+  //   records  "slot.state.start.dur.ab.caster" with "," between, sorted by slot then start; start and dur in match
+  //            deciseconds (the clock of the other ops), base 36; state 0 stun, 1 silence, 2 sleep, 3 cube, 4 ability
+  //            movement; ab an index into ids and caster a slot (base 36), both empty when no ability was found
+  // Bits of m_pModifierProp__m_bvEnabledStateMask (12 words of 32 bits, array_element is 1-based): word 1 bit 20 stun,
+  // bit 17 silence; word 3 bit 17 asleep (81); word 5 bit 1 Viscous's cube (129); word 8 bit 1 the ability-movement
+  // debuff (225). The query returns one number per change, 1 << state.
+  var ST_CUBE_ID = 3788152387; // viscous_restorative_goo
+  var ST_STATE_QUERY = 'SELECT "tick", "e", "s" FROM (SELECT "tick", "e", "s", LAG("s") OVER (PARTITION BY "e" ORDER BY "tick") AS "ps" FROM ' +
+    '(SELECT "tick", "entity_index" AS "e", CASE WHEN ("m"[1] & 1048576) > 0 THEN 1 ELSE 0 END + CASE WHEN ("m"[1] & 131072) > 0 THEN 2 ELSE 0 END + ' +
+    'CASE WHEN ("m"[3] & 131072) > 0 THEN 4 ELSE 0 END + CASE WHEN ("m"[5] & 2) > 0 THEN 8 ELSE 0 END + CASE WHEN ("m"[8] & 2) > 0 THEN 16 ELSE 0 END AS "s" ' +
+    'FROM (SELECT "tick", "entity_index", "m_pModifierProp__m_bvEnabledStateMask" AS "m" FROM CCitadelPlayerPawn ' +
+    'WHERE "m_pModifierProp__m_bvEnabledStateMask" IS NOT NULL))) WHERE ("ps" IS NULL AND "s" > 0) OR "s" <> "ps"';
+  var ST_QUERIES = [
+    ST_STATE_QUERY,
+    'SELECT "tick", "victim" AS "v", "attacker" AS "a", "ability_id" AS "ab", "status_impact" AS "si" FROM AbilityNotifyEvent WHERE "status_impact" > 0',
+    'SELECT "tick", "player" AS "p", "caster" AS "c" FROM ImportantAbilityUsedEvent WHERE "ability_name" = \'viscous_restorative_goo\''
+  ];
+  var ST_NOTIFY_FLAGS = [1, 8, 4, 0, 33]; // status_impact bits that name a state's ability (the Combo's victim row is 33)
+  var ST_DEATH_TICKS = 3; // an unattributed stun or silence ending this close to the victim's death is the pre-death pattern
+
+  function stBuild(ctx, results) {
+    var S = evByTick(results[0]), N = evByTick(results[1]), G = evByTick(results[2]), K = ctx.kills || [];
+    var open = {}, spans = [], lastTick = 0, i, st;
+    for (i = 0; i < S.length; i++) {
+      var row = S[i], key = row.e;
+      if (row.tick > lastTick) lastTick = row.tick;
+      if (!open[key]) open[key] = [-1, -1, -1, -1, -1];
+      for (st = 0; st < 5; st++) {
+        var on = (row.s >> st) & 1;
+        if (on && open[key][st] < 0) open[key][st] = row.tick;
+        else if (!on && open[key][st] >= 0) { spans.push([row.e, st, open[key][st], row.tick]); open[key][st] = -1; }
+      }
+    }
+    for (var e in open) for (st = 0; st < 5; st++) if (open[e][st] >= 0) spans.push([Number(e), st, open[e][st], lastTick]);
+    var killTicks = {};
+    for (i = 0; i < K.length; i++) {
+      var ks = ctx.slotOf(K[i].v);
+      if (ks) (killTicks[ks] = killTicks[ks] || []).push(K[i].tick);
+    }
+    var ids = [], idIndex = {}, recs = [];
+    for (i = 0; i < spans.length; i++) {
+      var sp = spans[i], slot = ctx.slotOf(sp[0]);
+      if (!slot) continue;
+      st = sp[1];
+      var ab = 0, caster = 0, j, c = null;
+      if (st === 3) {
+        for (j = 0; j < G.length; j++) {
+          if (Math.abs(G[j].tick - sp[2]) > 1) continue;
+          if (!c || Math.abs(G[j].tick - sp[2]) < Math.abs(c.tick - sp[2])) c = G[j];
+        }
+        if (c) { ab = ST_CUBE_ID; caster = ctx.slotOf(c.c); }
+      } else {
+        var found = null, many = false;
+        for (j = 0; j < N.length; j++) {
+          var n = N[j];
+          if (n.tick < sp[2] - 1) continue;
+          if (n.tick > sp[2] + 1) break;
+          if (!(n.si & ST_NOTIFY_FLAGS[st]) || ctx.slotOf(n.v) !== slot) continue;
+          if (found && found.ab !== n.ab) many = true;
+          if (!found) found = n;
+        }
+        if (found && !many) { ab = found.ab; caster = ctx.slotOf(found.a); }
+        if (!ab && st < 2 && (killTicks[slot] || []).some(function (t) { return Math.abs(t - sp[3]) <= ST_DEATH_TICKS; })) continue;
+      }
+      var from = ctx.clock(sp[2]), to = ctx.clock(sp[3]);
+      var idx = "";
+      if (ab) {
+        if (idIndex[ab] === undefined) { idIndex[ab] = ids.length; ids.push(ab); }
+        idx = idIndex[ab].toString(36);
+      }
+      recs.push([slot, from, [slot.toString(36), st, from.toString(36), Math.max(1, to - from).toString(36), idx, ab && caster ? caster.toString(36) : ""].join(".")]);
+    }
+    recs.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; });
+    return "SP1|" + ids.map(function (v) { return v.toString(36); }).join(",") + "|" + recs.map(function (r) { return r[2]; }).join(",");
+  }
+
+  function evCdReply(id, mid, part, level, op) {
+    // the events' job of the match (version 8 and op st: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
+    var ev4 = evStart(mid, level === 8 || level === "st" ? 7 : 4);
     var cd = null;
     if (ev4.state === "done") {
       cd = evs[mid + ":" + level];
       if (!cd || cd.ev4 !== ev4 || (cd.state === "failed" && Date.now() - cd.failedAt >= EV_RETRY_MS)) {
         cd = evs[mid + ":" + level] = { state: "working", stage: "cdpost", w: -1, postedAt: 0, text: "", queries: [], nCd: 0, err: "", failedAt: 0,
-          ev4: ev4, mid: mid, level: level };
+          ev4: ev4, mid: mid, level: level, kind: level === "st" ? "st" : "cd" };
         cdStart(cd, ev4);
       }
     }
     var src = cd || ev4;
-    if (src.state === "failed") { reply({ i: id, o: "ev", ok: false, e: src.err }); return; }
+    if (src.state === "failed") { reply({ i: id, o: op || "ev", ok: false, e: src.err }); return; }
     if (src.state === "working") {
-      reply({ i: id, o: "ev", ok: true, x: 0, s: src.stage, w: src.w, q: src.postedAt ? Math.floor((Date.now() - src.postedAt) / 1000) : -1 });
+      reply({ i: id, o: op || "ev", ok: true, x: 0, s: src.stage, w: src.w, q: src.postedAt ? Math.floor((Date.now() - src.postedAt) / 1000) : -1 });
       return;
     }
     var total = Math.ceil(cd.text.length / EV_CHUNK);
-    if (part >= total) { reply({ i: id, o: "ev", ok: false, e: "no such chunk" }); return; }
-    reply({ i: id, o: "ev", ok: true, x: 1, n: total, k: part, d: cd.text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
+    if (part >= total) { reply({ i: id, o: op || "ev", ok: false, e: "no such chunk" }); return; }
+    reply({ i: id, o: op || "ev", ok: true, x: 1, n: total, k: part, d: cd.text.slice(part * EV_CHUNK, (part + 1) * EV_CHUNK) });
   }
 
   function evReply(id, mid, part, version) {
@@ -1430,7 +1518,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st" });
         return;
       }
       if (request.o === "r") {
@@ -1492,6 +1580,13 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
         // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
         evReply(id, emid, epart, request.v >= 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        return;
+      }
+      if (request.o === "st") {
+        var smid = String(request.m);
+        var spart = request.k;
+        if (!/^\d{1,12}$/.test(smid) || typeof spart !== "number" || spart < 0 || spart > 9999 || spart % 1) throw new Error("invalid_request");
+        evCdReply(id, smid, spart, "st", "st");
         return;
       }
       if (request.o === "w") {
