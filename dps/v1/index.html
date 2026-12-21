@@ -347,8 +347,23 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     'SELECT "tick", "objective_team" AS "tm", "objective_mask_change" AS "mk", "entity_killed_class" AS "c", "entity_killer" AS "k", "killfeed_gold" AS "g" FROM BossKilledEvent',
     // 4 U: the urn entity (only creates and deletes, never the per-tick updates)
     'SELECT "tick", "entity_index" AS "e", "delta_type" AS "dt", "m_iTeamNum" AS "tm", "CBodyComponent__m_cellX" AS "cx", "CBodyComponent__m_cellY" AS "cy", "CBodyComponent__m_vecX" AS "vx", "CBodyComponent__m_vecY" AS "vy" FROM CCitadelItemPickupIdol WHERE "delta_type" <> \'update\'',
-    // 5 R: urn deliveries, the team-wide soul burst (currency_type 0 = souls, currency_source 3)
-    'SELECT "tick", "userid" AS "u", "delta" AS "d" FROM CurrencyChangedEvent WHERE "currency_type" = 0 AND "currency_source" = 3',
+    // 5 R: who carries the urn, from the pawns' own state: c = bit 18 of word 4 (1-based array_element) of the pawn's
+    // m_pModifierProp m_bvEnabledStateMask is set exactly while that pawn carries the urn (on 151652821 and 150434964 every
+    // set starts on the tick the urn entity is deleted and every clear ends on the tick a dropped urn is created or within
+    // 150 units of a CCitadelIdolReturnTrigger), only its changes, with the pawn's x, y; plus the return points (c = -1)
+    // and the powerups' m_bActive changes (c = 2 on, 3 off; CCitadel_Pickup_Modifier, the bridge buffs among them: on
+    // 151652821 the two at -3936, 136 and 3936, -128 turn on at 300, 600, ... s and off when taken, 300.7 / 300.1 s first)
+    'SELECT "tick", "e", "c", "x", "y" FROM (SELECT "tick", "entity_index" AS "e", ' +
+      'CAST((array_element("m_pModifierProp__m_bvEnabledStateMask", 4) / 262144) % 2 AS INT) AS "c", ' +
+      'LAG(CAST((array_element("m_pModifierProp__m_bvEnabledStateMask", 4) / 262144) % 2 AS INT)) OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "p", ' +
+      'ROUND("CBodyComponent__m_cellX" * 512 + "CBodyComponent__m_vecX" - 32768) AS "x", ROUND("CBodyComponent__m_cellY" * 512 + "CBodyComponent__m_vecY" - 32768) AS "y" ' +
+      'FROM CCitadelPlayerPawn WHERE "m_pModifierProp__m_bvEnabledStateMask" IS NOT NULL) WHERE "c" <> "p" OR ("p" IS NULL AND "c" = 1) ' +
+      'UNION ALL SELECT "tick", "entity_index" AS "e", -1 AS "c", ROUND("CBodyComponent__m_cellX" * 512 + "CBodyComponent__m_vecX" - 32768) AS "x", ' +
+      'ROUND("CBodyComponent__m_cellY" * 512 + "CBodyComponent__m_vecY" - 32768) AS "y" FROM CCitadelIdolReturnTrigger WHERE "delta_type" = \'create\' ' +
+      'UNION ALL SELECT "tick", "e", CASE WHEN "a" = 1 THEN 2 ELSE 3 END AS "c", "x", "y" FROM (SELECT "tick", "entity_index" AS "e", CAST("m_bActive" AS INT) AS "a", ' +
+      'LAG(CAST("m_bActive" AS INT)) OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "pa", ' +
+      'ROUND("CBodyComponent__m_cellX" * 512 + "CBodyComponent__m_vecX" - 32768) AS "x", ROUND("CBodyComponent__m_cellY" * 512 + "CBodyComponent__m_vecY" - 32768) AS "y" ' +
+      'FROM CCitadel_Pickup_Modifier WHERE "m_bActive" IS NOT NULL) WHERE "pa" IS NULL OR "a" <> "pa"',
     // 6 D/C: ImportantAbilityUsedEvent (player / caster are pawn handles)
     'SELECT "tick", "player" AS "p", "caster" AS "c", "ability_name" AS "n" FROM ImportantAbilityUsedEvent',
     // 7 controllers: entity_index -> m_steamID (reduced to its low 32 bits, the metadata account_id: a steamID64 does
@@ -839,14 +854,15 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
     // urn. The create of an entity index that was not deleted since its last create is the 60 s snapshot: skipped.
     // World x = (cell - 64) * 512 + vec (a walker at cell 50, vec 128 is at -7040: BossKilledEvent entity_position).
-    // Delivery: CurrencyChangedEvent currency_type 0 (souls) currency_source 3, ASSUMED to be the urn and checked on
-    // 151652821: exactly four bursts of 6 rows (24 rows, one per player of a team, equal delta), r0 247 souls at 799.5 s,
-    // r0 469 at 1276.0 s, r0 691 at 1539.4 s, r1 1024 at 2064.1 s: the amount grows with the match clock, as the urn
-    // reward does, the bursts come 177 s / 321 s / 186 s / 250 s after an urn entity was deleted (= picked up: the
-    // delete is the pickup, a dropped urn is re-created with the carrier's team 2 / 3 and deleted again when picked up;
-    // the delivery itself leaves no entity event) and no other currency_source has this team-wide shape. userid =
-    // controller entity index - 1 (-1 for some rows), the burst's team is the majority team of its known players.
-    var urn = [], alive = {}, where = {};
+    // The carrier: query 5's pawn flag (R). A set is "c<slot>" (picked up); a clear is "e<slot>.<how>": how 2 = dropped
+    // (a dropped urn entity is created within 2 s of it), 1 = returned (within 300 units of a return point; checked on
+    // 151652821 and 150434964: every such clear is 40-120 units from one), 0 = neither (the demo says the carry ended,
+    // not why; one on 151652821 at 1368.6 s: no death, no urn created). An urn delete is a pickup, a dropped urn is
+    // created again with team 2 / 3 (the carrier's team + 2). A return also writes "r<team>.0.0" (EV1's delivery row, so an older
+    // board ends the carry there; the souls of a return are not in the demo: 0). The team-wide soul bursts of
+    // CurrencyChangedEvent currency_source 3 used before are NOT the urn: on 151652821 the urn was returned at 654.7 s,
+    // the first burst came at 799.5 s.
+    var urn = [], alive = {}, where = {}, drops = [];
     var world = function (cell, vec) { return Math.round(((typeof cell === "number" ? cell : 64) - 64) * 512 + (typeof vec === "number" ? vec : 0)); };
     for (var u = 0; u < U.length; u++) {
       var ur = U[u];
@@ -856,6 +872,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         where[ur.e] = [world(ur.cx, ur.vx), world(ur.cy, ur.vy)];
         var kind = ur.tm === 4 ? "s" : ur.tm === 2 ? "d0" : ur.tm === 3 ? "d1" : "";
         if (kind) urn.push([ur.tick, kind + "." + where[ur.e][0] + "." + where[ur.e][1]]);
+        if (kind === "d0" || kind === "d1") drops.push(ur.tick);
       } else if (ur.dt === "delete") {
         if (!alive[ur.e]) continue;
         alive[ur.e] = false;
@@ -863,15 +880,37 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         urn.push([ur.tick, "p." + at[0] + "." + at[1]]);
       }
     }
-    for (var r = 0; r < R.length;) {
-      var end = r, votes = [0, 0];
-      while (end < R.length && R[end].tick === R[r].tick) {
-        var who = ctrlSlot[R[end].u + 1];
-        if (who) votes[teamBySlot[who] ? 1 : 0]++;
-        end++;
+    var returns = [], seenReturn = {};
+    for (var r = 0; r < R.length; r++) {
+      if (R[r].c === -1 && !seenReturn[R[r].e] && typeof R[r].x === "number" && typeof R[r].y === "number") {
+        seenReturn[R[r].e] = true;
+        returns.push([R[r].x, R[r].y]);
       }
-      if (votes[0] || votes[1]) urn.push([R[r].tick, "r" + (votes[1] > votes[0] ? 1 : 0) + "." + R[r].d + ".0"]);
-      r = end;
+    }
+    for (var r2 = 0; r2 < R.length; r2++) {
+      var cr = R[r2], carrier = typeof cr.e === "number" && pawnSlot[cr.e & 0x3FFF];
+      if (!carrier || (cr.c !== 0 && cr.c !== 1)) continue;
+      if (cr.c === 1) { urn.push([cr.tick, "c" + carrier + ".0.0"]); continue; }
+      var how = 0;
+      for (var dr = 0; dr < drops.length; dr++) if (drops[dr] >= cr.tick - TICK_RATE && drops[dr] <= cr.tick + 2 * TICK_RATE) how = 2;
+      if (!how && typeof cr.x === "number" && typeof cr.y === "number") {
+        for (var rp = 0; rp < returns.length; rp++) {
+          if (Math.abs(cr.x - returns[rp][0]) <= 300 && Math.abs(cr.y - returns[rp][1]) <= 300 &&
+              (cr.x - returns[rp][0]) * (cr.x - returns[rp][0]) + (cr.y - returns[rp][1]) * (cr.y - returns[rp][1]) <= 300 * 300) how = 1;
+        }
+      }
+      urn.push([cr.tick, "e" + carrier + "." + how + ".0"]);
+      if (how === 1) urn.push([cr.tick, "r" + (teamBySlot[carrier] ? 1 : 0) + ".0.0"]);
+    }
+    // the powerups: "b1.<x>.<y>" when one turns on (waits to be taken), "b0.<x>.<y>" when it turns off (taken)
+    var powerOn = {};
+    for (var r3 = 0; r3 < R.length; r3++) {
+      var pr = R[r3];
+      if ((pr.c !== 2 && pr.c !== 3) || typeof pr.x !== "number" || typeof pr.y !== "number") continue;
+      var on = pr.c === 2;
+      if (!on && !powerOn[pr.e]) continue;
+      powerOn[pr.e] = on;
+      urn.push([pr.tick, (on ? "b1." : "b0.") + pr.x + "." + pr.y]);
     }
     urn.sort(function (x, y) { return x[0] - y[0]; });
     var urnText = [];
