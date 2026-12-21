@@ -1296,7 +1296,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
   function cdStart(cd, ev4) {
     if (cd.kind === "st") {
-      cd.queries = ST_QUERIES.slice();
+      cd.queries = (cd.level === "st2" ? ST2_QUERIES : ST_QUERIES).slice();
       cd.nCd = cd.queries.length;
     } else {
       var tables = cdTables(ev4.ctx.info);
@@ -1352,7 +1352,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (i >= urls.length) {
         cd.stage = "cdbuild";
         try {
-          if (cd.kind === "st") cd.text = stBuild(ev4.ctx, results);
+          if (cd.kind === "st") cd.text = cd.level === "st2" ? stBuild2(ev4.ctx, results) : stBuild(ev4.ctx, results);
           else {
             var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd));
             cd.text = cd.level >= 6 ? "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]) : cdText;
@@ -1454,15 +1454,181 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     return "SP1|" + ids.map(function (v) { return v.toString(36); }).join(",") + "|" + recs.map(function (r) { return r[2]; }).join(",");
   }
 
+  // ---- op "st" version 2 (request v 2): SP2, the SP1 states plus eight more and four estimated ones ----
+  // Reply text "SP2|ids|records", the records as SP1 ("slot.state.start.dur.ab.caster", base 36, sorted by slot then start) except
+  //   state  base 36: 0 stun, 1 silence, 2 sleep, 3 cube, 4 ability movement (SP1's) | 5 curse, 6 root, 7 hex, 8 chained,
+  //          9 eternal night, a dragged (luggage cart), b pulled down, c fear | ESTIMATED, 13 d blind (Sand Blast), e crow
+  //          (Crow Familiar), f disarm (Tail Whack), g bleed (Serrated Knives): their start is the row of the ability's
+  //          notify event (exact), their end is the ability's base duration (an estimate), cut at the victim's death
+  //   start  the gap in deciseconds from the same slot's previous record's start (the first: from 0), not the start itself
+  // Mask bits (m_pModifierProp__m_bvEnabledStateMask, array_element n is word n - 1, bit = 32 * word + bit; the probe of
+  // 2026-12-21, .tmp/debuff_probe2/REPORT.md): 20 stun, 17 abilities locked (silence), 81 sleep, 129 cube, 225 ability
+  // movement | curse = 15 and 17 and not 20; root = 18 and 116 and not 81 and not 20; 92 hex (the animal form); 240
+  // chained (Chain Gang's tether); 250 Eternal Night's darkness; 342 dragged (Luggage Cart); 214 pulled to the ground; 351
+  // feared. The query returns one number per change, the state flags (1 << state).
+  var ST2_STATE_QUERY = 'SELECT "tick", "e", "s" FROM (SELECT "tick", "e", "s", LAG("s") OVER (PARTITION BY "e" ORDER BY "tick") AS "ps" FROM ' +
+    '(SELECT "tick", "entity_index" AS "e", ' +
+    'CASE WHEN ("m"[1] & 1048576) > 0 THEN 1 ELSE 0 END + CASE WHEN ("m"[1] & 131072) > 0 THEN 2 ELSE 0 END + ' +
+    'CASE WHEN ("m"[3] & 131072) > 0 THEN 4 ELSE 0 END + CASE WHEN ("m"[5] & 2) > 0 THEN 8 ELSE 0 END + CASE WHEN ("m"[8] & 2) > 0 THEN 16 ELSE 0 END + ' +
+    'CASE WHEN ("m"[1] & 32768) > 0 AND ("m"[1] & 131072) > 0 AND ("m"[1] & 1048576) = 0 THEN 32 ELSE 0 END + ' +
+    'CASE WHEN ("m"[1] & 262144) > 0 AND ("m"[4] & 1048576) > 0 AND ("m"[3] & 131072) = 0 AND ("m"[1] & 1048576) = 0 THEN 64 ELSE 0 END + ' +
+    'CASE WHEN ("m"[3] & 268435456) > 0 THEN 128 ELSE 0 END + CASE WHEN ("m"[8] & 65536) > 0 THEN 256 ELSE 0 END + ' +
+    'CASE WHEN ("m"[8] & 67108864) > 0 THEN 512 ELSE 0 END + CASE WHEN ("m"[11] & 4194304) > 0 THEN 1024 ELSE 0 END + ' +
+    'CASE WHEN ("m"[7] & 4194304) > 0 THEN 2048 ELSE 0 END + CASE WHEN ("m"[11] & 2147483648) > 0 THEN 4096 ELSE 0 END AS "s" ' +
+    'FROM (SELECT "tick", "entity_index", "m_pModifierProp__m_bvEnabledStateMask" AS "m" FROM CCitadelPlayerPawn ' +
+    'WHERE "m_pModifierProp__m_bvEnabledStateMask" IS NOT NULL))) WHERE ("ps" IS NULL AND "s" > 0) OR "s" <> "ps"';
+  var ST2_MASK_N = 13;
+  // the notify events of every ability (status_impact is null on some rows: Eternal Night's) and the casts that name a state
+  // when no notify row does: the cube, the item casts and the ultimates that only cast (no notify row: Spirit Lasso,
+  // Telekinesis, Paradoxical Swap, Chain Gang, Lurking Terrors), each state's names in ST2_CAST_STATES
+  var ST2_CAST_STATES = {
+    0: ["ability_gravity_lasso", "citadel_ability_psychic_lift"],
+    1: ["upgrade_targeted_silence", "upgrade_glitch"],
+    3: ["viscous_restorative_goo"],
+    4: ["citadel_ability_chrono_swap", "ability_gravity_lasso", "citadel_ability_psychic_lift"],
+    5: ["upgrade_glitch"],
+    8: ["ability_punkgoat_tether"],
+    11: ["ability_werewolf_netshot", "upgrade_phantom_strike"],
+    12: ["ability_nurse_fear"]
+  };
+  var ST2_CUBE_NAME = "viscous_restorative_goo";
+  var ST2_CAST_WINDOW = 96; // ticks (1.5 s): a cast-named span starts this soon after the enemy's cast (not for the cube: +-1 tick)
+  var ST2_CAST_NAMES = (function () {
+    var seen = {}, out = [];
+    for (var s in ST2_CAST_STATES) for (var i = 0; i < ST2_CAST_STATES[s].length; i++) if (!seen[ST2_CAST_STATES[s][i]]) { seen[ST2_CAST_STATES[s][i]] = 1; out.push(ST2_CAST_STATES[s][i]); }
+    return out;
+  })();
+  var ST2_QUERIES = [
+    ST2_STATE_QUERY,
+    'SELECT "tick", "victim" AS "v", "attacker" AS "a", "ability_id" AS "ab", "status_impact" AS "si" FROM AbilityNotifyEvent',
+    'SELECT "tick", "player" AS "p", "caster" AS "c", "ability_name" AS "n" FROM ImportantAbilityUsedEvent WHERE "ability_name" IN (' +
+      ST2_CAST_NAMES.map(function (n) { return "'" + n + "'"; }).join(", ") + ')'
+  ];
+  // status_impact test per state for a notify row naming it (0: any row; the abilities are named in ST2_NOTIFY_ONLY)
+  var ST2_NOTIFY_FLAGS = [1, 8, 4, 0, 33, 24, 32, 16, 0, 0, 0, 0, 0]; // curse: both bits 8 and 16 (rows 24 and 26)
+  var ST2_NOTIFY_ONLY = { 9: "drifter_darkness", 10: "ability_doorman_luggage_cart" };
+  var ST2_NO_NOTIFY = { 3: 1, 8: 1, 11: 1, 12: 1 }; // named by a cast only
+  // estimated states: notify rows with status_impact bit 16 of these abilities (flag 16 is overloaded: whitelist), start = the
+  // row, duration = the ability's base duration in deciseconds (levels add to it, so the end is an estimate)
+  var ST2_ESTIMATED = [
+    [13, "ability_throw_sand", 25],
+    [14, "citadel_ability_hornet_sting", 50],
+    [15, "ability_werewolf_cripplingslash", 20],
+    [16, "citadel_ability_shiv_dagger", 50]
+  ];
+  var ST2_CURSE_LAG = 30; // Spirit Snare's row is its stun's, 20 ticks before the curse bits (probe, 3 matches); Apollo's ultimate row is at the start
+  var ST2_MIN_TICKS = 3; // a new state's mask span shorter than this is a flicker (SP1's states keep every span)
+  function stBuild2(ctx, results) {
+    var S = evByTick(results[0]), N = evByTick(results[1]), G = evByTick(results[2]), K = ctx.kills || [];
+    var open = {}, spans = [], lastTick = 0, i, st, e;
+    for (i = 0; i < S.length; i++) {
+      var row = S[i], key = row.e;
+      if (row.tick > lastTick) lastTick = row.tick;
+      if (!open[key]) { open[key] = []; for (st = 0; st < ST2_MASK_N; st++) open[key].push(-1); }
+      for (st = 0; st < ST2_MASK_N; st++) {
+        var on = (row.s >> st) & 1;
+        if (on && open[key][st] < 0) open[key][st] = row.tick;
+        else if (!on && open[key][st] >= 0) { spans.push([row.e, st, open[key][st], row.tick]); open[key][st] = -1; }
+      }
+    }
+    for (e in open) for (st = 0; st < ST2_MASK_N; st++) if (open[e][st] >= 0) spans.push([Number(e), st, open[e][st], lastTick]);
+    var teamOf = {}, players = ctx.info && ctx.info.players ? ctx.info.players : [];
+    for (i = 0; i < players.length; i++) teamOf[players[i].player_slot] = players[i].team | 0;
+    var killTicks = {};
+    for (i = 0; i < K.length; i++) {
+      var ks = ctx.slotOf(K[i].v);
+      if (ks) (killTicks[ks] = killTicks[ks] || []).push(K[i].tick);
+    }
+    var castId = {};
+    for (i = 0; i < ST2_CAST_NAMES.length; i++) castId[ST2_CAST_NAMES[i]] = murmur2(ST2_CAST_NAMES[i], EV_SEED);
+    var only = {};
+    for (st in ST2_NOTIFY_ONLY) only[st] = murmur2(ST2_NOTIFY_ONLY[st], EV_SEED);
+    var ids = [], idIndex = {}, recs = [], j;
+    var addRec = function (slot, state, from, dur, ab, caster) {
+      var idx = "";
+      if (ab) {
+        if (idIndex[ab] === undefined) { idIndex[ab] = ids.length; ids.push(ab); }
+        idx = idIndex[ab].toString(36);
+      }
+      recs.push({ slot: slot, from: from, state: state, dur: dur, idx: idx, caster: ab && caster ? caster.toString(36) : "" });
+    };
+    for (i = 0; i < spans.length; i++) {
+      var sp = spans[i], slot = ctx.slotOf(sp[0]);
+      if (!slot) continue;
+      st = sp[1];
+      if (st >= 5 && sp[3] - sp[2] < ST2_MIN_TICKS) continue;
+      var ab = 0, caster = 0, best = null;
+      if (st === 3) {
+        for (j = 0; j < G.length; j++) {
+          if (G[j].n !== ST2_CUBE_NAME || Math.abs(G[j].tick - sp[2]) > 1) continue;
+          if (!best || Math.abs(G[j].tick - sp[2]) < Math.abs(best.tick - sp[2])) best = G[j];
+        }
+        if (best) { ab = ST_CUBE_ID; caster = ctx.slotOf(best.c || best.p); }
+      } else {
+        if (!ST2_NO_NOTIFY[st]) {
+          var found = null, many = false, flag = ST2_NOTIFY_FLAGS[st];
+          for (j = 0; j < N.length; j++) {
+            var n = N[j];
+            if (n.tick < sp[2] - (st === 5 ? ST2_CURSE_LAG : 1)) continue;
+            if (n.tick > sp[2] + 1) break;
+            if (st >= 5 && n.v === n.a) continue;
+            if (ctx.slotOf(n.v) !== slot) continue;
+            if (st === 5 ? (n.si & flag) !== flag : flag && !(n.si & flag)) continue;
+            if (only[st] && n.ab !== only[st]) continue;
+            if (found && found.ab !== n.ab) many = true;
+            if (!found) found = n;
+          }
+          if (found && !many) { ab = found.ab; caster = ctx.slotOf(found.a); }
+        }
+        // no notify row: the enemy's cast of one of the state's abilities within 1.5 s before it began (the nearest one)
+        if (!ab && ST2_CAST_STATES[st]) {
+          for (j = 0; j < G.length; j++) {
+            var cs = G[j], gap = sp[2] - cs.tick;
+            if (gap < -1) break;
+            if (gap > ST2_CAST_WINDOW || ST2_CAST_STATES[st].indexOf(cs.n) < 0) continue;
+            var cslot = ctx.slotOf(cs.c || cs.p);
+            if (!cslot || cslot === slot || (teamOf[cslot] !== undefined && teamOf[cslot] === teamOf[slot])) continue;
+            best = cs;
+          }
+          if (best) { ab = castId[best.n]; caster = ctx.slotOf(best.c || best.p); }
+        }
+        if (!ab && (st < 2 || st === 5) && (killTicks[slot] || []).some(function (t) { return Math.abs(t - sp[3]) <= ST_DEATH_TICKS; })) continue;
+      }
+      var from = ctx.clock(sp[2]);
+      addRec(slot, st, from, Math.max(1, ctx.clock(sp[3]) - from), ab, caster);
+    }
+    for (i = 0; i < ST2_ESTIMATED.length; i++) {
+      var est = ST2_ESTIMATED[i], eab = murmur2(est[1], EV_SEED);
+      for (j = 0; j < N.length; j++) {
+        var rn = N[j];
+        if (rn.ab !== eab || !(rn.si & 16) || rn.v === rn.a) continue;
+        var vs = ctx.slotOf(rn.v);
+        if (!vs) continue;
+        var efrom = ctx.clock(rn.tick), edur = est[2];
+        var kts = killTicks[vs] || [];
+        for (var q = 0; q < kts.length; q++) if (kts[q] >= rn.tick && ctx.clock(kts[q]) - efrom < edur) edur = Math.max(1, ctx.clock(kts[q]) - efrom);
+        addRec(vs, est[0], efrom, edur, eab, ctx.slotOf(rn.a));
+      }
+    }
+    recs.sort(function (x, y) { return x.slot - y.slot || x.from - y.from || x.state - y.state; });
+    var prev = {}, outRecs = [];
+    for (i = 0; i < recs.length; i++) {
+      var r = recs[i], gap = r.from - (prev[r.slot] || 0);
+      prev[r.slot] = r.from;
+      outRecs.push([r.slot.toString(36), r.state.toString(36), gap.toString(36), r.dur.toString(36), r.idx, r.caster].join("."));
+    }
+    return "SP2|" + ids.map(function (v) { return v.toString(36); }).join(",") + "|" + outRecs.join(",");
+  }
+
   function evCdReply(id, mid, part, level, op) {
     // the events' job of the match (version 8 and op st: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
-    var ev4 = evStart(mid, level === 8 || level === "st" ? 7 : 4);
+    var ev4 = evStart(mid, level === 8 || level === "st" || level === "st2" ? 7 : 4);
     var cd = null;
     if (ev4.state === "done") {
       cd = evs[mid + ":" + level];
       if (!cd || cd.ev4 !== ev4 || (cd.state === "failed" && Date.now() - cd.failedAt >= EV_RETRY_MS)) {
         cd = evs[mid + ":" + level] = { state: "working", stage: "cdpost", w: -1, postedAt: 0, text: "", queries: [], nCd: 0, err: "", failedAt: 0,
-          ev4: ev4, mid: mid, level: level, kind: level === "st" ? "st" : "cd" };
+          ev4: ev4, mid: mid, level: level, kind: level === "st" || level === "st2" ? "st" : "cd" };
         cdStart(cd, ev4);
       }
     }
@@ -1518,7 +1684,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2" });
         return;
       }
       if (request.o === "r") {
@@ -1586,7 +1752,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var smid = String(request.m);
         var spart = request.k;
         if (!/^\d{1,12}$/.test(smid) || typeof spart !== "number" || spart < 0 || spart > 9999 || spart % 1) throw new Error("invalid_request");
-        evCdReply(id, smid, spart, "st", "st");
+        evCdReply(id, smid, spart, request.v === 2 ? "st2" : "st", "st"); // v 2 = SP2; anything else SP1 (the first client sent the mp version, 3, with every op)
         return;
       }
       if (request.o === "w") {
