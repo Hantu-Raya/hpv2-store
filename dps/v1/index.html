@@ -1299,6 +1299,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       cd.queries = (cd.level === "st2" ? ST2_QUERIES : ST_QUERIES).slice();
       cd.nCd = cd.queries.length;
     } else {
+      if (cd.level >= 9) { cdxStart(cd, ev4); return; }
       var tables = cdTables(ev4.ctx.info);
       cd.queries = tables.length ? cdQueries(tables) : [];
       cd.nCd = cd.queries.length;
@@ -1372,6 +1373,172 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       });
     };
     next(0);
+  }
+
+  // ---- op "ev" version 9 (CD2 with the tables found in the demo): no ability or item without its windows ----
+  // CD_IDS is built offline, so an ability or item the build added after it (Artist's Homing Projectile, 836615329, in 158324973:
+  // no windows, the replay estimated it) had no table. Version 9 posts the version 8 job (CD_IDS' tables + the troopers) AND, at
+  // once, a discovery job over every table of the demo schema that has the cooldown columns (GET demo/schema: 561 tables in this
+  // build, read again each time, the answer is cached a day): one query, the (table, m_nSubclassID) pairs of the created entities
+  // (~10 KB, 9-16 cost units). When both are in, the tables of the players' ids (cdPlayerIds) that the first job did not read are
+  // read by a third job and its rows join the first job's: the text keeps CD2's shape. A discovery that cannot run (no schema, 404,
+  // 429, timeout) leaves the version 8 text (the job's tables only); the first job failing fails the version 9 reply.
+  var CDX_COLUMNS = ["tick", "entity_index", "delta_type", "m_flCooldownStart", "m_flCooldownEnd", "m_nSubclassID", "m_hOwnerEntity",
+    "m_iRemainingCharges", "m_flChargeRechargeStart", "m_flChargeRechargeEnd"];
+  var CDX_SCHEMA = "https://api.deadlock-api.com/v1/matches/demo/schema?match_id=";
+  function cdxTables(text) {
+    var schema = null;
+    try { schema = JSON.parse(text); } catch (error) { return null; }
+    if (!schema || !Array.isArray(schema.tables)) return null;
+    var out = [];
+    for (var i = 0; i < schema.tables.length; i++) {
+      var table = schema.tables[i];
+      if (!table || table.kind !== "entity" || typeof table.name !== "string" || !/^[A-Za-z0-9_]{1,120}$/.test(table.name) || !Array.isArray(table.columns)) continue;
+      var have = {};
+      for (var c = 0; c < table.columns.length; c++) if (table.columns[c]) have[table.columns[c].name] = 1;
+      var all = true;
+      for (var n = 0; n < CDX_COLUMNS.length; n++) if (!have[CDX_COLUMNS[n]]) { all = false; break; }
+      if (all) out.push(table.name);
+    }
+    return out.sort();
+  }
+  function cdxDiscoverQuery(tables) {
+    var parts = [];
+    for (var i = 0; i < tables.length; i++) {
+      parts.push("SELECT DISTINCT '" + tables[i] + '\' AS "c","m_nSubclassID" AS "u" FROM ' + tables[i] + " WHERE \"delta_type\" = 'create'");
+    }
+    return parts.join(" UNION ALL ");
+  }
+  // the tables (not yet read) that hold an entity with one of the players' ids
+  function cdxExtra(info, rows, read) {
+    var ids = {}, extra = {}, out = [];
+    for (var p = 0; p < info.players.length; p++) {
+      var own = cdPlayerIds(info.players[p]);
+      for (var id in own) ids[id] = 1;
+    }
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (typeof row.c === "string" && !read[row.c] && ids[cdId(row.u)]) extra[row.c] = 1;
+    }
+    for (var name in extra) out.push(name);
+    return out.sort();
+  }
+  // one deadlock-api job: post, poll, download; done(rows per query) or fail(code); job = { stage, w, postedAt } for the reply's progress
+  function cdxJob(cd, queries, job, done, fail) {
+    var body = JSON.stringify({ match_id: Number(cd.mid), queries: queries, format: "ndjson" });
+    job.stage = "cdpost";
+    evXhr("POST", DEMO_API, body, function (status, text) {
+      if (cd.state !== "working") return;
+      if (status === 404) { fail("nodemo"); return; }
+      if (status === 429) { fail("rate"); return; }
+      var posted = null;
+      try { posted = JSON.parse(text); } catch (error) { posted = null; }
+      if (status !== 200 && status !== 202) { fail(status ? "post http " + status : "post " + text); return; }
+      if (!posted || typeof posted.job_id !== "string" || !/^[0-9a-zA-Z_-]{1,80}$/.test(posted.job_id)) { fail("post bad reply"); return; }
+      job.postedAt = Date.now();
+      job.stage = "cdqueued";
+      var poll = function () {
+        evXhr("GET", DEMO_API + "/" + posted.job_id, null, function (st, tx) {
+          if (cd.state !== "working") return;
+          if (st === 429) { fail("rate"); return; }
+          var info = null;
+          try { info = JSON.parse(tx); } catch (error) { info = null; }
+          if (st === 404) { fail("nodemo"); return; }
+          if (st !== 200 || !info) { fail(st ? "poll http " + st : "poll " + tx); return; }
+          job.w = typeof info.estimated_wait_seconds === "number" ? info.estimated_wait_seconds : -1;
+          if (info.status === "failed") {
+            var why = String(info.error || "job failed");
+            fail(/no demo|not found|not available/i.test(why) ? "nodemo" : why);
+            return;
+          }
+          if (info.status === "done") {
+            if (!Array.isArray(info.result_urls) || info.result_urls.length !== queries.length) { fail("bad result list"); return; }
+            job.stage = "cdfetch";
+            var results = [];
+            var next = function (i) {
+              if (cd.state !== "working") return;
+              if (i >= info.result_urls.length) { done(results); return; }
+              fetch(info.result_urls[i]).then(function (response) {
+                if (!response.ok) throw new Error("download http " + response.status);
+                return response.arrayBuffer();
+              }).then(function (buffer) {
+                results.push(evRows(fzstd.decompress(new Uint8Array(buffer))));
+                next(i + 1);
+              }).then(null, function (error) {
+                fail(error && error.message ? error.message : "download");
+              });
+            };
+            next(0);
+            return;
+          }
+          if (Date.now() - job.postedAt > EV_MAX_MS) { fail("timeout"); return; }
+          job.stage = info.status === "running" ? "cdrunning" : "cdqueued";
+          setTimeout(poll, EV_POLL_MS);
+        });
+      };
+      poll();
+    });
+  }
+  function cdxProgress(cd) {
+    var best = "cdpost", rank = { cdpost: 0, cdfetch: 1, cdqueued: 2, cdrunning: 3 }, w = -1;
+    for (var i = 0; i < cd.jobs.length; i++) {
+      if (cd.jobs[i].done) continue;
+      if (rank[cd.jobs[i].stage] >= rank[best]) best = cd.jobs[i].stage;
+      if (cd.jobs[i].w > w) w = cd.jobs[i].w;
+      if (cd.jobs[i].postedAt && !cd.postedAt) cd.postedAt = cd.jobs[i].postedAt;
+    }
+    cd.stage = best;
+    cd.w = w;
+  }
+  function cdxStart(cd, ev4) {
+    var info = ev4.ctx.info, tables = cdTables(info), queries = tables.length ? cdQueries(tables) : [];
+    cd.nCd = queries.length;
+    queries.push(TR_QUERY);
+    cd.queries = queries;
+    if (queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
+    var read = {}, i;
+    for (i = 0; i < tables.length; i++) read[tables[i]] = 1;
+    cd.postedAt = Date.now();
+    cd.jobs = [{ stage: "cdpost", w: -1, postedAt: 0, done: false }, { stage: "cdpost", w: -1, postedAt: 0, done: false }];
+    var main = null, found = null, finished = false;
+    var fail = function (code) { if (!finished) { finished = true; cdFail(cd, code); } };
+    var finish = function (results) {
+      if (finished) return;
+      finished = true;
+      cd.stage = "cdbuild";
+      try {
+        var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd).concat(results.slice(cd.nCd + 1)));
+        cd.text = "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]);
+      } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
+      cd.state = "done";
+    };
+    var settle = function () {
+      if (finished || !main || !found) return;
+      var extra = found.rows ? cdxExtra(info, found.rows, read) : [];
+      cd.extraTables = extra.length;
+      if (!extra.length) { finish(main); return; }
+      var eq = cdQueries(extra);
+      if (eq.length + 1 > EV_MAX_QUERIES) { finish(main); return; }
+      var job = { stage: "cdpost", w: -1, postedAt: 0, done: false };
+      cd.jobs.push(job);
+      cdxProgress(cd);
+      cdxJob(cd, eq, job, function (rows) { job.done = true; finish(main.concat(rows)); }, fail);
+    };
+    cdxJob(cd, queries, cd.jobs[0], function (results) { cd.jobs[0].done = true; main = results; cdxProgress(cd); settle(); }, fail);
+    // the discovery: the schema's tables, one query; any trouble leaves the main job's tables
+    var skip = function (why) { cd.jobs[1].done = true; found = { rows: null, why: why }; cd.discovery = why; cdxProgress(cd); settle(); };
+    evXhr("GET", CDX_SCHEMA + cd.mid, null, function (status, text) {
+      if (cd.state !== "working") return;
+      var list = status === 200 ? cdxTables(text) : null;
+      if (!list || !list.length) { skip("schema"); return; }
+      cdxJob(cd, [cdxDiscoverQuery(list)], cd.jobs[1], function (results) {
+        cd.jobs[1].done = true;
+        found = { rows: results[0] || [], why: "" };
+        cd.discovery = "ok";
+        cdxProgress(cd);
+        settle();
+      }, function (code) { if (code === "nodemo") fail(code); else skip(code); });
+    });
   }
 
   // ---- op "st": per-hero status spans (a third deadlock-api job on the version 7 job's clock and slots, like op cd) ----
@@ -1622,7 +1789,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
   function evCdReply(id, mid, part, level, op) {
     // the events' job of the match (version 8 and op st: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
-    var ev4 = evStart(mid, level === 8 || level === "st" || level === "st2" ? 7 : 4);
+    var ev4 = evStart(mid, level === 8 || level === 9 || level === "st" || level === "st2" ? 7 : 4);
     var cd = null;
     if (ev4.state === "done") {
       cd = evs[mid + ":" + level];
@@ -1644,7 +1811,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   function evReply(id, mid, part, version) {
-    if (version === 5 || version === 6 || version === 8) { evCdReply(id, mid, part, version); return; }
+    if (version === 5 || version === 6 || version === 8 || version === 9) { evCdReply(id, mid, part, version); return; }
     var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
@@ -1684,7 +1851,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2,cdd" });
         return;
       }
       if (request.o === "r") {
@@ -1745,7 +1912,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         var epart = request.k;
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
         // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
-        evReply(id, emid, epart, request.v >= 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        evReply(id, emid, epart, request.v >= 9 ? 9 : request.v === 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "st") {
