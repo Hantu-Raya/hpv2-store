@@ -1534,10 +1534,48 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     cd.stage = best;
     cd.w = w;
   }
+  // ---- version 10 (op sk): version 9 plus the stacks the game counts for an ability (Sticky Bomb, Assassinate...) ----
+  // The controllers' bonus counters: two lists of the same length, the ability or item ids and their values, one row per
+  // change (161 rows for 159367097, 201 for 158324973). Items are in the lists too and are left out.
+  var SK_QUERY = 'SELECT "tick", "e", "a", "v" FROM (SELECT "tick", "entity_index" AS "e", "m_PlayerDataGlobal__m_vecBonusCounterAbilities" AS "a", ' +
+    '"m_PlayerDataGlobal__m_vecBonusCounterValues" AS "v", ' +
+    'lag("m_PlayerDataGlobal__m_vecBonusCounterAbilities") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "pa", ' +
+    'lag("m_PlayerDataGlobal__m_vecBonusCounterValues") OVER (PARTITION BY "entity_index" ORDER BY "tick") AS "pv" ' +
+    'FROM CCitadelPlayerController) q WHERE "v" IS DISTINCT FROM "pv" OR "a" IS DISTINCT FROM "pa" ORDER BY "tick"';
+  // -> [slot.kind.id.d0.n0.d1.n1...], kind 30 + the ability slot, as the charge records (kind 20..23)
+  function skBuild(ctx, rows) {
+    var heroOf = {}, series = {}, order = [];
+    for (var p = 0; p < ctx.info.players.length; p++) heroOf[ctx.info.players[p].player_slot] = CD_HEROES[ctx.info.players[p].hero_id] || [];
+    rows = evByTick(rows || []);
+    for (var r = 0; r < rows.length; r++) {
+      var slot = ctx.ctrlSlot[rows[r].e], ids = rows[r].a || [], values = rows[r].v || [];
+      if (!slot || !heroOf[slot]) continue;
+      for (var i = 0; i < ids.length && i < values.length; i++) {
+        var id = cdId(ids[i]), at = heroOf[slot].indexOf(id), n = Number(values[i]);
+        if (at < 0 || at > 3 || !(n >= 0)) continue;
+        var key = slot + "." + (30 + at) + "." + id.toString(36);
+        if (!series[key]) { series[key] = []; order.push(key); }
+        var list = series[key];
+        if (!list.length || list[list.length - 1][1] !== n) list.push([Math.max(0, Math.round(ctx.clock(rows[r].tick))), n]);
+      }
+    }
+    return order.map(function (k) {
+      var text = k, last = 0;
+      for (var j = 0; j < series[k].length; j++) {
+        var t = Math.max(last, series[k][j][0]);
+        text += "." + (t - last).toString(36) + "." + series[k][j][1].toString(36);
+        last = t;
+      }
+      return text;
+    });
+  }
+
   function cdxStart(cd, ev4) {
     var info = ev4.ctx.info, tables = cdTables(info), queries = tables.length ? cdQueries(tables) : [];
     cd.nCd = queries.length;
     queries.push(TR_QUERY);
+    if (cd.level >= 10) queries.push(SK_QUERY);
+    var nMain = queries.length;
     cd.queries = queries;
     if (queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
     var read = {}, i;
@@ -1552,8 +1590,9 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       finished = true;
       cd.stage = "cdbuild";
       try {
-        var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd).concat(results.slice(cd.nCd + 1)));
-        cd.text = "CD2|" + cdText.slice(4) + "|" + trBuild(ev4.ctx, results[cd.nCd]);
+        var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd).concat(results.slice(nMain)));
+        var records = cdText.slice(4).split(",").concat(cd.level >= 10 ? skBuild(ev4.ctx, results[cd.nCd + 1]) : []).filter(Boolean);
+        cd.text = "CD2|" + records.join(",") + "|" + trBuild(ev4.ctx, results[cd.nCd]);
       } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
       cd.state = "done";
     };
@@ -1828,7 +1867,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
   function evCdReply(id, mid, part, level, op) {
     // the events' job of the match (version 8 and op st: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
-    var ev4 = evStart(mid, level === 8 || level === 9 || level === "st" || level === "st2" ? 7 : 4);
+    var ev4 = evStart(mid, level === 8 || level === 9 || level === 10 || level === "st" || level === "st2" ? 7 : 4);
     var cd = null;
     if (ev4.state === "done") {
       cd = evs[mid + ":" + level];
@@ -1850,7 +1889,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   function evReply(id, mid, part, version) {
-    if (version === 5 || version === 6 || version === 8 || version === 9) { evCdReply(id, mid, part, version); return; }
+    if (version === 5 || version === 6 || version === 8 || version === 9 || version === 10) { evCdReply(id, mid, part, version); return; }
     var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
@@ -1890,7 +1929,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2,cdd" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2,cdd,sk" });
         return;
       }
       if (request.o === "r") {
@@ -1952,7 +1991,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         if (request.d === 1 && /^\d{1,12}$/.test(emid)) cdxDiscStart(emid); // a client that will ask version 9: discover beside the events' job
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
         // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
-        evReply(id, emid, epart, request.v >= 9 ? 9 : request.v === 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        evReply(id, emid, epart, request.v >= 10 ? 10 : request.v === 9 ? 9 : request.v === 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "st") {
