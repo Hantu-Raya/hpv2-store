@@ -1570,11 +1570,39 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
     });
   }
 
+  // ---- version 11 (op sh): version 10 plus the heroes' shields ----
+  // The demo has a shield only where a hit reads it (DamageEvent: what is left of it, and the most health); the value is null once
+  // there is none. One row per hit on a shield and the first after it (1,411 on heroes for 159366757).
+  var SH_QUERY = 'SELECT "tick", "v", "s", "hm" FROM (SELECT "tick", "entindex_victim" AS "v", "victim_shield_new" AS "s", "victim_health_max" AS "hm", ' +
+    'lag("victim_shield_new") OVER (PARTITION BY "entindex_victim" ORDER BY "tick") AS "ps" FROM DamageEvent) q ' +
+    'WHERE "s" > 0 OR "ps" > 0 ORDER BY "tick"';
+  // -> [slot.40.0.d0.n0.d1.n1...], n the shield in thousandths of the hero's most health
+  function shBuild(ctx, rows) {
+    var series = {};
+    rows = evByTick(rows || []);
+    for (var r = 0; r < rows.length; r++) {
+      var slot = ctx.slotOf(rows[r].v), at = Math.max(0, ctx.clock(rows[r].tick));
+      if (!slot || !(rows[r].hm > 0)) continue;
+      var n = Math.round(1000 * (rows[r].s > 0 ? rows[r].s : 0) / rows[r].hm), list = series[slot] || (series[slot] = []);
+      if (list.length && list[list.length - 1][0] === at) list[list.length - 1][1] = n;
+      else list.push([at, n]);
+    }
+    return Object.keys(series).map(function (slot) {
+      var text = slot + ".40.0", last = 0;
+      for (var j = 0; j < series[slot].length; j++) {
+        text += "." + (series[slot][j][0] - last).toString(36) + "." + series[slot][j][1].toString(36);
+        last = series[slot][j][0];
+      }
+      return text;
+    });
+  }
+
   function cdxStart(cd, ev4) {
     var info = ev4.ctx.info, tables = cdTables(info), queries = tables.length ? cdQueries(tables) : [];
     cd.nCd = queries.length;
     queries.push(TR_QUERY);
     if (cd.level >= 10) queries.push(SK_QUERY);
+    var shAt = cd.level >= 11 && queries.length < EV_MAX_QUERIES ? queries.push(SH_QUERY) - 1 : -1;
     var nMain = queries.length;
     cd.queries = queries;
     if (queries.length > EV_MAX_QUERIES) { cdFail(cd, "too many queries"); return; }
@@ -1591,7 +1619,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       cd.stage = "cdbuild";
       try {
         var cdText = cdBuild(ev4.ctx, results.slice(0, cd.nCd).concat(results.slice(nMain)));
-        var records = cdText.slice(4).split(",").concat(cd.level >= 10 ? skBuild(ev4.ctx, results[cd.nCd + 1]) : []).filter(Boolean);
+        var records = cdText.slice(4).split(",").concat(cd.level >= 10 ? skBuild(ev4.ctx, results[cd.nCd + 1]) : []).concat(shAt >= 0 ? shBuild(ev4.ctx, results[shAt]) : []).filter(Boolean);
         cd.text = "CD2|" + records.join(",") + "|" + trBuild(ev4.ctx, results[cd.nCd]);
       } catch (error) { cdFail(cd, "build " + (error && error.message ? error.message : error)); return; }
       cd.state = "done";
@@ -1867,7 +1895,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
 
   function evCdReply(id, mid, part, level, op) {
     // the events' job of the match (version 8 and op st: the version 7 one, else EV4's): reused when done (same page), (re)started otherwise
-    var ev4 = evStart(mid, level === 8 || level === 9 || level === 10 || level === "st" || level === "st2" ? 7 : 4);
+    var ev4 = evStart(mid, level === 8 || level === 9 || level === 10 || level === 11 || level === "st" || level === "st2" ? 7 : 4);
     var cd = null;
     if (ev4.state === "done") {
       cd = evs[mid + ":" + level];
@@ -1889,7 +1917,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
   }
 
   function evReply(id, mid, part, version) {
-    if (version === 5 || version === 6 || version === 8 || version === 9 || version === 10) { evCdReply(id, mid, part, version); return; }
+    if (version === 5 || version === 6 || version === 8 || version === 9 || version === 10 || version === 11) { evCdReply(id, mid, part, version); return; }
     var ev = evStart(mid, version >= 3 ? version : 0);
     if (ev.state === "failed") { reply({ i: id, o: "ev", ok: false, e: ev.err }); return; }
     if (ev.state === "working") {
@@ -1929,7 +1957,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
       if (!request || typeof request.i !== "string" || request.i.length > 80) return;
       var id = request.i;
       if (request.o === "hello") {
-        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2,cdd,sk" });
+        reply({ i: id, o: "ready", ok: true, v: VERSION, m: MAX_RECORD, h: location.href, ops: "r,w,it,mp,ev,cd,tr,pt,st,st2,cdd,sk,sh" });
         return;
       }
       if (request.o === "r") {
@@ -1991,7 +2019,7 @@ var fzstd = (function(){var _e={};"use strict";var r=ArrayBuffer,t=Uint8Array,e=
         if (request.d === 1 && /^\d{1,12}$/.test(emid)) cdxDiscStart(emid); // a client that will ask version 9: discover beside the events' job
         if (!/^\d{1,12}$/.test(emid) || typeof epart !== "number" || epart < 0 || epart > 9999 || epart % 1) throw new Error("invalid_request");
         // a request for a newer version than this page makes gets the newest it makes (CD2), not EV1
-        evReply(id, emid, epart, request.v >= 10 ? 10 : request.v === 9 ? 9 : request.v === 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
+        evReply(id, emid, epart, request.v >= 11 ? 11 : request.v === 10 ? 10 : request.v === 9 ? 9 : request.v === 8 ? 8 : request.v === 7 ? 7 : request.v === 6 ? 6 : request.v === 5 ? 5 : request.v === 4 ? 4 : request.v === 3 ? 3 : request.v === 2 ? 2 : 1);
         return;
       }
       if (request.o === "st") {
